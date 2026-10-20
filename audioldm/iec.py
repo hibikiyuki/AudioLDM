@@ -943,11 +943,15 @@ def crossover_conditioning_extrapolate(
 #   inject      第2段階の注入（c* を中心に無作為に引く）
 #   init_inject 第2段階の初期個体群の注入（同上）
 #   start_point 初期化／第1段階で選んだ出発点そのもの
+#   gacha_init  初期化フェーズのガチャ候補（c はプールから無作為）
+#   gacha       第1段階のガチャ候補（c は c*、x_T だけを引き直した）
 # エリートは複製元の operation を引き継ぐので、エリートで持ち越された個体も
 # 元の出自で分類される（注入がそのまま生き残っていれば inject のまま）。
 #
 # 注入・出発点が選択の履歴を持つかは c* 次第である。c* は第2段階の間は固定だが、
 # 進化した個体をガチャに持ち帰ると、その embedding が新しい c* になる。
+# c* を選択に追随させる設定（anchor_follow > 0）では、錨が選択で動くので、
+# 以後の注入・出発点も選択の履歴を受け継ぐ（anchor_follows に追随の回数）。
 # anchor_evolved はこれを記録し、carries_selection は
 # 「その個体の c が、交叉・変異を経た embedding に由来するか」を表す。
 EVOLVED_OPERATIONS = frozenset({
@@ -971,6 +975,10 @@ def genotype_provenance(genotype) -> Dict:
         origin = "start_point"
     elif init == "slerp_prompt":
         origin = "init_inject"
+    elif init == "initialization_free":
+        origin = "gacha_init"
+    elif init == "seed_selection":
+        origin = "gacha"
     else:
         origin = "other"
     anchor_evolved = bool(meta.get("anchor_evolved", False))
@@ -981,6 +989,7 @@ def genotype_provenance(genotype) -> Dict:
         "born_generation": meta.get("born_generation"),
         "anchor_evolved": anchor_evolved,
         "anchor_returns": meta.get("anchor_returns", 0),
+        "anchor_follows": meta.get("anchor_follows", 0),
         "carries_selection": origin == "evolved" or anchor_evolved,
     }
 

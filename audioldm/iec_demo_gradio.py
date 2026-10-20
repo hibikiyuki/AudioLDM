@@ -33,6 +33,8 @@ CAND_COLS = 2
 
 
 CUSTOM_CSS = """
+/* 選んだ音の履歴: 長くなるのでスクロールさせる */
+.history-list { max-height: 420px; overflow-y: auto !important; }
 /* 候補グリッド: 2列固定トラック。表示数によらず各セル幅 = 1/2 で一定 */
 .cand-grid {
     display: grid !important;
@@ -240,6 +242,70 @@ RANGE_SLIDER_JS = """
 """
 
 
+def build_history_area(interface: IECInterface, finalize, intro: str):
+    """選んだ音の履歴（＝最終候補）を組み立てる。gr.Blocks の中で呼ぶこと。
+
+    履歴そのものはサーバー側（interface.selection_history）にあり、選択操作のたびに
+    interface 側で自動追加される。ここは表示・試聴・確定と「★ 残す」だけを受け持つ。
+    提案条件と手打ち条件で同じものを使う（片方だけに置くと聴き比べの手間が変わり交絡になる）。
+
+    Args:
+        finalize: 確定時に呼ぶ記録関数 finalize(item, history_size)
+        intro: 見出しの下に出す説明文
+    Returns:
+        (outputs, make_star, refresh)
+        - 選択操作のイベントには .then(refresh, outputs=outputs) で表示を更新する
+        - make_star(pick_fn) は「★ 残す」のイベント関数を作る（inputs なし、outputs=outputs）
+    """
+    gr.Markdown("---\n### 🗂 選んだ音の履歴（最終候補）\n" + intro)
+    with gr.Row():
+        history_radio = gr.Radio(
+            choices=[], label="履歴（新しい順）", scale=1, elem_classes=["history-list"])
+        with gr.Column(scale=1):
+            preview = gr.Audio(
+                label="試聴", type="filepath", interactive=False,
+                show_download_button=True, show_share_button=False,
+            )
+            decide_btn = gr.Button("✅ これに決定", variant="primary")
+            final_status = gr.Textbox(label="", value="", interactive=False,
+                                      lines=2, visible=False)
+    history_msg = gr.Markdown("")
+    outputs = [history_radio, history_msg]
+
+    def refresh(msg: str = ""):
+        # 選択中の値は保つ（履歴は増えるだけなので選択肢から消えない）
+        return gr.update(choices=interface.history_choices()), msg
+
+    def on_pick(choice):
+        item = interface.history_item(choice)
+        return gr.update(value=item["path"] if item else None)
+
+    def decide(choice):
+        item = interface.history_item(choice)
+        if item is None:
+            return gr.update(value="⚠️ 履歴から1つ選んでください", visible=True)
+        finalize(item, len(interface.selection_history))
+        return gr.update(
+            value=f"✅ 「{item['label']}」を最終音声として確定し、保存しました\n"
+                  f"📁 {interface.session_dir}",
+            visible=True,
+        )
+
+    def make_star(pick_fn):
+        def _star():
+            pick = pick_fn()
+            if pick is None:
+                return refresh("⚠️ 残せる音がありません")
+            if interface.add_to_history(pick, "star"):
+                return refresh(f"★ 「{pick['label']}」を履歴に残しました")
+            return refresh(f"「{pick['label']}」は既に履歴にあります")
+        return _star
+
+    history_radio.change(fn=on_pick, inputs=[history_radio], outputs=[preview])
+    decide_btn.click(fn=decide, inputs=[history_radio], outputs=[final_status])
+    return outputs, make_star, refresh
+
+
 def create_demo_interface(
     model_name: str = "audioldm-m-full",
     population_size: int = 6,
@@ -265,6 +331,7 @@ def create_demo_interface(
     cond_crossover: str = "extrapolate",
     extrap_alpha_range=(1.1, 1.5),
     anchor_floor=0.45,
+    anchor_follow=0.0,
 ) -> gr.Blocks:
     """CLAP-IEC デモ専用インターフェースを構築する。
 
@@ -298,6 +365,7 @@ def create_demo_interface(
         cond_crossover=cond_crossover,
         extrap_alpha_range=extrap_alpha_range,
         anchor_floor=anchor_floor,
+        anchor_follow=anchor_follow,
     )
     # デモは常に conditioning モードで動作する
     interface.iec_system.ga_mode = "conditioning"
@@ -386,6 +454,7 @@ def create_demo_interface(
 
                 # --- 候補グリッド（固定2列） ---
                 cand_cells, cand_audios, cand_buttons = [], [], []
+                cand_star_buttons = []
                 with gr.Column(elem_classes=["cand-grid"]):
                     for i in range(MAX_CANDIDATES):
                         with gr.Group(elem_classes=["cell"], visible=False) as cell:
@@ -395,10 +464,17 @@ def create_demo_interface(
                                 interactive=False, waveform_options=gr.WaveformOptions(
                                     show_recording_waveform=False),
                             )
-                            btn = gr.Button(f"候補 {i}", variant="secondary", size="sm")
+                            with gr.Row():
+                                btn = gr.Button(f"候補 {i}", variant="secondary",
+                                                size="sm", scale=2)
+                                # 選ばなかったが残したい音を履歴へ（選んだ音は自動で入る）。
+                                # IEC で方向を決め切った後、x_T だけ選び直して完結することもある
+                                cand_star = gr.Button("★ 残す", variant="secondary",
+                                                      size="sm", scale=1)
                         cand_cells.append(cell)
                         cand_audios.append(audio)
                         cand_buttons.append(btn)
+                        cand_star_buttons.append(cand_star)
 
                 start_iec_button = gr.Button(
                     "✅ 選んだ候補でIECを開始 →", variant="primary", size="lg")
@@ -434,9 +510,11 @@ def create_demo_interface(
                 # 到達度は落ちない（代理利用者シミュレーション）。μ も引き上げた。
                 with gr.Accordion("⚙️ 進化パラメータ", open=False):
                     with gr.Row():
+                        # 第2段階の初期個体群と、毎世代の注入の両方に効く。
+                        # 0 だと注入が出発点の複製になり多様性が入らないので下限を設ける
                         alpha_slider = gr.Slider(
-                            minimum=0.0, maximum=0.7, value=0.4, step=0.01,
-                            label="初期多様性 α (B-2 SLERP)",
+                            minimum=0.1, maximum=0.7, value=0.4, step=0.01,
+                            label="多様性 α（初期個体群と毎世代の注入）",
                         )
                         elite_slider = gr.Slider(
                             minimum=0, maximum=3, value=1, step=1, label="エリート保存数",
@@ -474,9 +552,8 @@ def create_demo_interface(
                             with gr.Row():
                                 btn = gr.Button(f"個体 {i}", variant="secondary",
                                                 size="sm", scale=2)
-                                # 最終候補は選択（次世代への親）とは独立した純粋な記録。
-                                # 手打ち条件の「★ 最終候補にする」と同じ扱いにして公平性を揃える
-                                star = gr.Button("★ 最終候補", variant="secondary",
+                                # 親に選ぶと履歴に自動で入る。★は選ばなかったが残したい音のため
+                                star = gr.Button("★ 残す", variant="secondary",
                                                  size="sm", scale=1)
                             cap = gr.Markdown("", elem_classes=["cell-cap"])
                         pop_cells.append(cell)
@@ -491,27 +568,17 @@ def create_demo_interface(
                         "🔄 ガチャに戻る", variant="secondary", scale=1, visible=not is_single)
                     # 区間は左パネルの regen_start/end スライダーを共用する
                     # （スライダーを重複配置すると被験者が混乱するため）
+                    # 区間インペイント系（バリエーションガチャと同じ機能群）なので同じフラグで出す。
+                    # MusicLDM バックエンドは区間インペイント未対応で、評価対象でもない
                     lock_head_checkbox = gr.Checkbox(
-                        label="区間外を固定", value=False, scale=1, visible=not is_single)
+                        label="区間外を固定", value=False, scale=1,
+                        visible=(not is_single) and show_variation)
                 iec_info = gr.Markdown("")
                 iec_status = gr.Textbox(
                     label="IEC状況", value="左でx_Tを選んでIECを開始してください",
                     interactive=False, lines=2,
                 )
                 convergence = gr.Markdown("")
-
-                # --- 最終候補（世代をまたいで保持）---
-                gr.Markdown("---\n### ✅ 最終候補")
-                iec_final_pick_state = gr.State(None)
-                iec_final_audio = gr.Audio(
-                    label="現在の最終候補（次の世代に進んでも保持されます）",
-                    type="filepath", show_download_button=True,
-                    show_share_button=False, interactive=False,
-                )
-                iec_final_label = gr.Markdown("")
-                iec_finalize_button = gr.Button("✅ これで決定して保存", variant="primary")
-                iec_final_status = gr.Textbox(
-                    label="", value="", interactive=False, lines=2, visible=False)
 
                 gr.Markdown("---")
                 with gr.Row():
@@ -528,6 +595,12 @@ def create_demo_interface(
                 long_status = gr.Textbox(
                     label="", value="", interactive=False, lines=1, visible=False,
                 )
+
+        # --- 選んだ音の履歴（左右どちらの選択も自動で入る。全幅）---
+        history_outputs, make_star, refresh_history = build_history_area(
+            interface, finalize=interface.finalize_iec,
+            intro="左右で選んだ音はここに自動で残ります。選ばなかったけれど残したい音は"
+                  "「★ 残す」で追加できます。最後にこの中から1つを「✅ これに決定」で確定してください。")
 
         # ================================================================
         # 出力リスト定義
@@ -638,24 +711,6 @@ def create_demo_interface(
             )
             return build_pop_outputs(audio_list, info, msg, conv)
 
-        def make_iec_pick(idx):
-            def _fn():
-                pick = interface.make_iec_final_pick(idx)
-                if pick is None:
-                    return gr.update(), gr.update(), gr.update()
-                return (pick, gr.update(value=pick["path"]),
-                        f"第{pick['generation']}世代の個体 {idx} を最終候補にしました")
-            return _fn
-
-        def do_iec_finalize(final_pick):
-            if not final_pick:
-                return gr.update(value="⚠️ 先に「★ 最終候補」で1つ選んでください", visible=True)
-            interface.finalize_iec(final_pick)
-            return gr.update(
-                value=f"✅ 最終候補を確定し、セッションを保存しました\n📁 {interface.session_dir}",
-                visible=True,
-            )
-
         def do_back_to_gacha(pop_sel, n, lock_region, regen_start_pct, regen_end_pct):
             if not pop_sel or len(pop_sel) != 1:
                 noop_cells = [gr.update() for _ in range(MAX_CANDIDATES * 3)]
@@ -741,7 +796,7 @@ def create_demo_interface(
             fn=do_start_iec,
             inputs=[cand_selected_state, alpha_slider, weighted_checkbox],
             outputs=pop_outputs,
-        )
+        ).then(fn=refresh_history, inputs=[], outputs=history_outputs)
         single_start_button.click(
             fn=do_start_single,
             inputs=[single_prompt_box, alpha_slider, weighted_checkbox],
@@ -752,23 +807,24 @@ def create_demo_interface(
             inputs=[pop_selected_state, elite_slider, p_mut_slider,
                     mu_min_slider, mu_max_slider, rand_slider, weighted_checkbox],
             outputs=pop_outputs,
-        )
+        ).then(fn=refresh_history, inputs=[], outputs=history_outputs)
         back_button.click(
             fn=do_back_to_gacha,
             inputs=[pop_selected_state, n_slider, lock_head_checkbox,
                     regen_start_num, regen_end_num],
             outputs=gacha_outputs,
-        )
+        ).then(fn=refresh_history, inputs=[], outputs=history_outputs)
         long_gen_button.click(
             fn=do_generate_long,
             inputs=[pop_selected_state, long_dur_slider],
             outputs=[long_audio_output, long_status],
         )
         for i, star in enumerate(pop_star_buttons):
-            star.click(fn=make_iec_pick(i), inputs=[],
-                       outputs=[iec_final_pick_state, iec_final_audio, iec_final_label])
-        iec_finalize_button.click(fn=do_iec_finalize, inputs=[iec_final_pick_state],
-                                  outputs=[iec_final_status])
+            star.click(fn=make_star(lambda i=i: interface.make_iec_final_pick(i)),
+                       inputs=[], outputs=history_outputs)
+        for i, star in enumerate(cand_star_buttons):
+            star.click(fn=make_star(lambda i=i: interface.make_gacha_final_pick(i)),
+                       inputs=[], outputs=history_outputs)
 
     return demo
 
@@ -830,11 +886,9 @@ def create_text_baseline_interface(
                    js=EXCLUSIVE_AUDIO_JS) as demo:
         gr.Markdown(
             "## ⌨️ AudioLDM（方法2）\n"
-            "プロンプトを入力して生成 → 気に入った音を最終候補に。"
+            "プロンプトを入力して生成 → 気に入った音を「★ 残す」で履歴に残す（いくつでも）。"
             "思う音にならなければ**プロンプトを書き換えて再生成**してください。"
         )
-
-        final_pick_state = gr.State(None)
 
         with gr.Row():
             prompt_box = gr.Textbox(
@@ -855,7 +909,7 @@ def create_text_baseline_interface(
                         interactive=False, waveform_options=gr.WaveformOptions(
                             show_recording_waveform=False),
                     )
-                    btn = gr.Button(f"★ 最終候補にする {i}", variant="secondary", size="sm")
+                    btn = gr.Button("★ 残す", variant="secondary", size="sm")
                 cells.append(cell)
                 audios.append(audio)
                 buttons.append(btn)
@@ -866,19 +920,17 @@ def create_text_baseline_interface(
         )
         info_md = gr.Markdown("")
 
-        gr.Markdown("---\n### ✅ 最終候補")
-        final_audio = gr.Audio(
-            label="現在の最終候補（再生成しても保持されます）", type="filepath",
-            show_download_button=True, show_share_button=False, interactive=False,
-        )
-        finalize_button = gr.Button("✅ これで決定して保存", variant="primary")
-        final_status = gr.Textbox(label="", value="", interactive=False, lines=2, visible=False)
+        # 提案条件と同じ履歴エリア（公平性）。手打ち条件には「選ぶ」操作が無いので★だけで入る
+        history_outputs, make_star, _ = build_history_area(
+            interface, finalize=interface.finalize_text_baseline,
+            intro="気に入った音は「★ 残す」でここに残せます。"
+                  "最後にこの中から1つを「✅ これに決定」で確定してください。")
 
-        gen_outputs = cells + audios + buttons + [status, info_md]
+        gen_outputs = cells + audios + [status, info_md]
 
         def build_outputs(audio_list, msg, info):
             n = len(audio_list)
-            cs, aus, bs = [], [], []
+            cs, aus = [], []
             for j in range(POP):
                 if j < n:
                     cs.append(gr.update(visible=True))
@@ -886,8 +938,7 @@ def create_text_baseline_interface(
                 else:
                     cs.append(gr.update(visible=False))
                     aus.append(gr.update(value=None))
-                bs.append(gr.update(variant="secondary", value=f"★ 最終候補にする {j}"))
-            return cs + aus + bs + [msg, info]
+            return cs + aus + [msg, info]
 
         def do_gen(prompt):
             audio_list, info, msg = interface.generate_text_baseline(prompt)
@@ -895,42 +946,9 @@ def create_text_baseline_interface(
 
         gen_button.click(fn=do_gen, inputs=[prompt_box], outputs=gen_outputs)
 
-        # --- 最終候補の単一選択（再生成をまたいで path で保持）---
-        def make_pick(idx):
-            def _fn(prompt):
-                paths = interface.text_baseline_audio_paths
-                if idx >= len(paths):
-                    return [gr.update() for _ in range(POP)] + [gr.update(), gr.update()]
-                pick = {
-                    "prompt": (prompt or "").strip(),
-                    "round": interface._text_baseline_round,
-                    "index": idx,
-                    "path": paths[idx],
-                }
-                btns = []
-                for j in range(POP):
-                    if j == idx:
-                        btns.append(gr.update(variant="primary", value=f"✓ 最終候補 {j}"))
-                    else:
-                        btns.append(gr.update(variant="secondary", value=f"★ 最終候補にする {j}"))
-                return btns + [pick, gr.update(value=paths[idx])]
-            return _fn
-
         for i, btn in enumerate(buttons):
-            btn.click(fn=make_pick(i), inputs=[prompt_box],
-                      outputs=buttons + [final_pick_state, final_audio])
-
-        def do_finalize(final_pick):
-            if not final_pick:
-                return gr.update(value="⚠️ 先に最終候補を1つ選んでください", visible=True)
-            interface.finalize_text_baseline(final_pick)
-            save_msg = interface.save_session()
-            return gr.update(
-                value=f"✅ 最終候補を確定し、セッションを保存しました\n{save_msg}",
-                visible=True,
-            )
-
-        finalize_button.click(fn=do_finalize, inputs=[final_pick_state], outputs=[final_status])
+            btn.click(fn=make_star(lambda i=i: interface.make_text_final_pick(i)),
+                      inputs=[], outputs=history_outputs)
 
     return demo
 
@@ -962,6 +980,7 @@ def launch_demo_interface(
     cond_crossover: str = "extrapolate",
     extrap_alpha_range=(1.1, 1.5),
     anchor_floor=0.45,
+    anchor_follow=0.0,
 ):
     """デモ専用インターフェースを起動する（mode によりUIを切り替える）。"""
     if mode == "text_baseline":
@@ -1008,6 +1027,7 @@ def launch_demo_interface(
             cond_crossover=cond_crossover,
             extrap_alpha_range=extrap_alpha_range,
             anchor_floor=anchor_floor,
+            anchor_follow=anchor_follow,
         )
     demo.launch(share=share, server_port=server_port, server_name="0.0.0.0")
 

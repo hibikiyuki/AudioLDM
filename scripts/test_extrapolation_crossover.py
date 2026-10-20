@@ -167,6 +167,27 @@ def main() -> int:
     check("内挿 4体", ops.count("crossover_conditioning_slerp") == 4, str(ops))
     check("外挿なし", "crossover_conditioning_extrapolate" not in ops)
 
+    print("\n[8] 毎世代の注入は、第2段階の初期個体群と同じ α を使う")
+    iec = StubIEC()
+    c_star = iec._encode_text_single("start point")
+    iec.initialize_population_conditioning(
+        prompt="start point", slerp_alpha=0.25, x_T_seed=7,
+        base_embedding=c_star, x_T_mode="shared")
+    for _ in range(2):
+        res, conv = iec.evolve_population_conditioning(
+            [1, 2], p_mut=0.0, elite_count=1, random_sample_count=2,
+            x_T_mode="shared", crossover_type="extrapolate")
+    inj = [g for g, _ in res if g.metadata.get("operation") == "random_sample"]
+    check("収束情報に inject_alpha=0.25", conv.get("inject_alpha") == 0.25)
+    check("注入のメタデータも 0.25", len(inj) == 2
+          and all(g.metadata["slerp_alpha"] == 0.25 for g in inj))
+    ok_geom = all(
+        abs(angle(g.embedding, c_star)
+            - 0.25 * angle(c_star, iec._encode_text_single(g.metadata["rand_prompt"]))) < 0.05
+        for g in inj)
+    check("注入は c* から方向語までの 1/4 の位置", ok_geom,
+          str([round(angle(g.embedding, c_star), 2) for g in inj]))
+
     print("\n" + "=" * 56)
     print("✅ 全て成功" if ok else "❌ 失敗あり")
     print("=" * 56)

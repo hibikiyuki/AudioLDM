@@ -45,7 +45,7 @@ class StubIEC(AudioLDM_IEC):
         g = torch.Generator().manual_seed(seed)
         return torch.randn((1,) + self.latent_shape, generator=g), seed
 
-    def _generate_audio_batch_conditioning(self, genotypes):
+    def _generate_audio_batch_conditioning(self, genotypes, **kwargs):
         return [np.zeros(16, dtype=np.float32) for _ in genotypes]
 
 

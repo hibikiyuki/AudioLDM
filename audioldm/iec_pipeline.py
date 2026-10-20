@@ -1141,6 +1141,7 @@ class AudioLDM_IEC:
             # 新しく始めるので、c* はまだ一度も進化を経ていない
             self._anchor_evolved = False
             self._anchor_returns = 0
+            self._anchor_follows = 0
 
         if base_embedding is not None:
             # 第1段階（CLAP-IEC からガチャへ復帰）: c* を全候補で共有する
@@ -1216,6 +1217,10 @@ class AudioLDM_IEC:
                     # （「プールに欲しい方向がなかった」ケースの特定に用いる）
                     "pool_prompt": cand_prompt if self._seed_selection_per_candidate_c else None,
                     "x_T_seed": self._x_T_seed,
+                    # ガチャ候補を最終音声にした場合も、c が進化個体由来かを辿れるように
+                    "anchor_evolved": getattr(self, "_anchor_evolved", False),
+                    "anchor_returns": getattr(self, "_anchor_returns", 0),
+                    "anchor_follows": getattr(self, "_anchor_follows", 0),
                     **regen_meta,
                 },
             )
@@ -1439,6 +1444,9 @@ class AudioLDM_IEC:
 
         print(f"[Conditioning GA] 第{self.population.generation_number}世代を生成中...")
         print(f"  プロンプト: '{prompt}'  alpha={slerp_alpha}")
+        # 第2段階の初期個体群を作った α を、以後の毎世代の注入にも使う。
+        # 以前は注入が 0.4 固定で、UI のスライダーは初期個体群にしか効いていなかった
+        self._inject_alpha = float(slerp_alpha)
 
         pool = self._effective_pool(prompt_pool)
 
@@ -1463,6 +1471,8 @@ class AudioLDM_IEC:
         else:
             c_base = self._encode_text_single(prompt) if prompt else None  # (1, 1, 512) or None
         self._conditioning_c_base = c_base
+        # 第2段階を始めた時点の c*。追随で錨がどれだけ動いたかを測る基準
+        self._conditioning_c_start = c_base.clone() if c_base is not None else None
 
         # 出発点 c_base をそのまま残すか（残す場合、注入個体はその分1つ減る）
         keep_base = keep_base and c_base is not None
@@ -1506,6 +1516,7 @@ class AudioLDM_IEC:
                     "born_generation": self.population.generation_number,
                     "anchor_evolved": getattr(self, "_anchor_evolved", False),
                     "anchor_returns": getattr(self, "_anchor_returns", 0),
+                    "anchor_follows": getattr(self, "_anchor_follows", 0),
                     "base_prompt": prompt,
                     "rand_prompt": "",
                     "slerp_alpha": 0.0,
@@ -1541,6 +1552,7 @@ class AudioLDM_IEC:
                     "born_generation": self.population.generation_number,
                     "anchor_evolved": getattr(self, "_anchor_evolved", False),
                     "anchor_returns": getattr(self, "_anchor_returns", 0),
+                    "anchor_follows": getattr(self, "_anchor_follows", 0),
                     "base_prompt": prompt,
                     "rand_prompt": rand_prompt,
                     "slerp_alpha": slerp_alpha,
@@ -1733,6 +1745,7 @@ class AudioLDM_IEC:
         crossover_type: str = "interpolate",
         extrap_alpha_range: Tuple[float, float] = (1.1, 1.5),
         anchor_floor: Optional[float] = 0.45,
+        anchor_follow: float = 0.0,
     ) -> Tuple[List[Tuple[ConditioningGenotype, np.ndarray]], Dict]:
         """Conditioning Vector GA の次世代を生成する。
 
@@ -1768,6 +1781,13 @@ class AudioLDM_IEC:
           選択個体そのもの（alpha = 1.0）が既に下限を下回っている場合は、
           利用者がそちらへ向かっていると見なして縮めない。None で無効。
 
+        anchor_follow: 0 より大きいと、毎世代 c* を選択個体の球面重心へこの割合だけ寄せる
+          （0 で固定＝従来）。c* は注入の中心・注入帯と変異の方向を絞る基準・外挿の下限の
+          基準なので、c* を固定すると探索が出発点につなぎ止められる。出発点がハズレだと
+          そこから離れられない（代理利用者で出発点と最終結果の相関 r = 0.88）。
+          追随させると、利用者が選んだ方向にだけ錨が動く。0.3〜0.6 でハズレ出発の
+          最終到達度が 0.43 → 0.48〜0.51 に上がった。追随後の注入は選択の履歴を受け継ぐ。
+
         x_T_mode:
           "shared"     - 全世代・全個体でセッション固定の同一 x_T (self._conditioning_x_T)
           "elite_keep" - エリートは前世代の x_T を保持、その他は新規生成
@@ -1801,6 +1821,24 @@ class AudioLDM_IEC:
         # ものを世代を通じて保持する（x_TガチャからCLAP-IECに戻った際は c* が
         # ここに引き継がれる）
         c_base = self._conditioning_c_base
+
+        # c* の追随: 選んだ個体の球面重心へ anchor_follow だけ寄せる。
+        # クリック順に依存しないよう、上位1体ではなく選択全体の重心を使う
+        anchor_cos_to_start = None
+        if anchor_follow > 0.0 and c_base is not None:
+            centroid = F.normalize(
+                torch.stack([F.normalize(g.embedding.flatten().float(), dim=0)
+                             for g in selected]).sum(dim=0), dim=0)
+            c_base = slerp_conditioning(
+                c_base, centroid.reshape(c_base.shape).to(c_base.dtype), anchor_follow)
+            self._conditioning_c_base = c_base
+            # 錨が選択によって動いたので、以後の注入・出発点は選択の履歴を受け継ぐ
+            self._anchor_evolved = True
+            self._anchor_follows = getattr(self, "_anchor_follows", 0) + 1
+        c_start = getattr(self, "_conditioning_c_start", None)
+        if c_base is not None and c_start is not None:
+            anchor_cos_to_start = float(F.cosine_similarity(
+                c_base.flatten().float(), c_start.flatten().float().to(c_base.device), dim=0))
 
         next_gen: List[ConditioningGenotype] = []
 
@@ -1959,8 +1997,9 @@ class AudioLDM_IEC:
             next_gen.append(child)
 
         # 4. ランダムサンプルスロット: SLERP B-1（超球面一様, random_b1_count体）
-        #    + SLERP B-2（プロンプトプール由来, 残り）。alpha = 0.4 固定（初期個体生成と同じ理屈）。
-        alpha_rand = 0.4
+        #    + SLERP B-2（プロンプトプール由来, 残り）。alpha は第2段階の初期個体群と同じ値
+        #    （initialize_population_conditioning の slerp_alpha。未初期化なら従来の 0.4）。
+        alpha_rand = getattr(self, "_inject_alpha", 0.4)
         actual_b1 = min(random_b1_count, actual_random)
         actual_b2 = actual_random - actual_b1
         ref_embedding = c_base if c_base is not None else selected[0].embedding
@@ -2004,6 +2043,7 @@ class AudioLDM_IEC:
                     "born_generation": self.population.generation_number + 1,
                     "anchor_evolved": getattr(self, "_anchor_evolved", False),
                     "anchor_returns": getattr(self, "_anchor_returns", 0),
+                    "anchor_follows": getattr(self, "_anchor_follows", 0),
                     "base_prompt": prompt,
                     "prompt": prompt,
                     "rand_prompt": rs_prompt,
@@ -2025,6 +2065,9 @@ class AudioLDM_IEC:
         convergence_info = self._compute_conditioning_convergence(selected)
         # 実際に使った交叉（外挿指定でも非選択が無ければ内挿にフォールバックしている）
         convergence_info["crossover_type"] = "extrapolate" if use_extrap else "interpolate"
+        # 錨（c*）が第2段階の開始時からどれだけ動いたか（追随なしなら常に 1.0）
+        convergence_info["anchor_cos_to_start"] = anchor_cos_to_start
+        convergence_info["inject_alpha"] = alpha_rand
 
         waveforms = self._generate_audio_batch_conditioning(self.population.current_generation)
         return list(zip(self.population.current_generation, waveforms)), convergence_info

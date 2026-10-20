@@ -146,6 +146,7 @@ def make_interface(tmp_dir: str) -> IECInterface:
     interface.seed_selection_audio_paths = []
     interface._seed_selection_active = False
     interface._gacha_round = 1
+    interface.selection_history = []
     interface.interaction_log = []
     interface._presented_at = None
     # 第2段階の交叉設定（IECInterface.__init__ の既定と揃える）

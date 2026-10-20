@@ -10,6 +10,7 @@ import os
 from typing import List, Optional, Dict, Tuple
 from datetime import datetime
 import json
+import hashlib
 
 from audioldm.iec_pipeline import AudioLDM_IEC
 from audioldm.iec import StyleTransferGenotype, ConditioningGenotype, genotype_provenance
@@ -49,17 +50,21 @@ class IECInterface:
         cond_crossover: str = "extrapolate",
         extrap_alpha_range: Tuple[float, float] = (1.1, 1.5),
         anchor_floor: Optional[float] = 0.45,
+        anchor_follow: float = 0.0,
     ):
         self.output_dir = output_dir
         # 第2段階の交叉: "extrapolate"（非選択→選択の先へ延長, 既定）/ "interpolate"（従来）
         self.cond_crossover = cond_crossover
         self.extrap_alpha_range = tuple(extrap_alpha_range)
         self.anchor_floor = anchor_floor
+        # c* を毎世代、選択の重心へこの割合だけ寄せる（0 で固定＝従来）
+        self.anchor_follow = float(anchor_follow)
         if cond_crossover == "extrapolate":
             print(f"第2段階の交叉: 外挿 alpha~U{self.extrap_alpha_range} / "
                   f"cos(子, c*) の下限 {anchor_floor}")
         else:
             print("第2段階の交叉: 内挿（従来）")
+        print(f"c* の追随: {'選択の重心へ ' + str(self.anchor_follow) if self.anchor_follow > 0 else 'なし（固定）'}")
         os.makedirs(output_dir, exist_ok=True)
         # 初期化フェーズの方向語を画面に出すか（既定は出さない。上の注記参照）
         self.show_directions = show_directions
@@ -117,6 +122,7 @@ class IECInterface:
             "cond_crossover": cond_crossover,
             "extrap_alpha_range": list(extrap_alpha_range),
             "anchor_floor": anchor_floor,
+            "anchor_follow": float(anchor_follow),
         }
 
         # セッション状態
@@ -154,6 +160,8 @@ class IECInterface:
         self._seed_selection_active: bool = False
         # x_TガチャとCLAP-IECの往復ラウンド数（UI表示用、1始まり）
         self._gacha_round: int = 1
+        # 選んだ音の履歴（＝最終候補）。左右で選んだ音が自動で入り、★で任意に追加できる
+        self.selection_history: List[Dict] = []
 
         # ログ
         self.interaction_log = []
@@ -394,6 +402,8 @@ class IECInterface:
         compute_started_at = datetime.now()
         winner_index = int(winner_label.split()[-1])
         is_gacha_return = self.iec_system._seed_selection_base_embedding is not None
+        # 選んだ時点で履歴に残す（生成後は候補群が別物になる）
+        self.add_to_history(self.make_gacha_final_pick(winner_index), "selected")
 
         try:
             self.current_results = self.iec_system.select_seed_winner(
@@ -484,6 +494,7 @@ class IECInterface:
 
         progress(0, desc="選択個体のCLAP embeddingでx_T候補を生成中...")
         index = selected_checkboxes[0]
+        self.add_to_history(self.make_iec_final_pick(index), "returned")
 
         try:
             self.seed_selection_results = self.iec_system.start_gacha_from_individual(
@@ -672,6 +683,9 @@ class IECInterface:
             progress(0.2, desc=f"{len(selected_checkboxes)}個の親個体から次世代を生成中...")
 
             if self.iec_system.ga_mode == "conditioning":
+                # 選んだ個体は進化の前に履歴へ（進化後は個体群が入れ替わる）
+                for i in selected_checkboxes:
+                    self.add_to_history(self.make_iec_final_pick(i), "selected")
                 self.current_results, conv_info = self.iec_system.evolve_population_conditioning(
                     selected_indices=selected_checkboxes,
                     mutation_mu_range=(float(mutation_mu_min), float(mutation_mu_max)),
@@ -684,6 +698,7 @@ class IECInterface:
                     crossover_type=self.cond_crossover,
                     extrap_alpha_range=self.extrap_alpha_range,
                     anchor_floor=self.anchor_floor,
+                    anchor_follow=getattr(self, "anchor_follow", 0.0),
                 )
                 convergence_text = self._format_convergence_warning(conv_info)
             else:
@@ -726,6 +741,10 @@ class IECInterface:
                 "x_T_mode": x_T_mode,
                 # 第2段階で実際に使った交叉（外挿指定でも全個体選択なら内挿にフォールバック）
                 "cond_crossover": conv_info.get("crossover_type"),
+                # 錨（c*）が第2段階の開始時からどれだけ動いたか（追随なしなら 1.0）
+                "anchor_cos_to_start": conv_info.get("anchor_cos_to_start"),
+                # 注入の α（第2段階の初期個体群と同じ値）
+                "inject_alpha": conv_info.get("inject_alpha"),
                 "presented_origins": presented_origins,
                 "selected_origins": selected_origins,
                 "presented_carries_selection": presented_carries,
@@ -911,6 +930,9 @@ class IECInterface:
             )
 
             progress(0.7, desc="音声を保存中...")
+            # 最終候補に控えるときは、入力欄の現在の文字列ではなく
+            # 実際にこの候補群を生んだプロンプトを記録する（控える前に書き換えられうる）
+            self._text_baseline_last_prompt = {"ja": prompt_ja, "en": prompt_en}
             self.text_baseline_audio_paths = self.iec_system.save_generation_audio(
                 self.text_baseline_results,
                 output_dir=self.session_dir,
@@ -960,7 +982,8 @@ class IECInterface:
             traceback.print_exc()
             return self.text_baseline_audio_paths, "", error_msg
 
-    def finalize_text_baseline(self, final_pick: Optional[dict]) -> str:
+    def finalize_text_baseline(self, final_pick: Optional[dict],
+                               history_size: Optional[int] = None) -> str:
         """テキスト手打ちベースラインで最終的に選んだ音声を記録する。
 
         提案手法の「最終個体の確定」に相当し、満足度評価・客観分析の対象となる
@@ -973,10 +996,15 @@ class IECInterface:
         self._log({
             "timestamp": datetime.now().isoformat(),
             "action": "text_baseline_final",
+            "source": final_pick.get("source", "text"),
+            "label": final_pick.get("label"),
             "prompt": final_pick.get("prompt"),
+            "prompt_en": final_pick.get("prompt_en"),
             "round": final_pick.get("round"),
             "final_index": final_pick.get("index"),
             "final_audio_path": final_pick.get("path"),
+            "final_full_audio_path": final_pick.get("full_path"),
+            "history_size": history_size,
         })
         return final_pick.get("path") or ""
 
@@ -1069,43 +1097,170 @@ class IECInterface:
         if msg.startswith("エラー"):
             print(f"[自動保存] 失敗: {msg}")
 
+    # ------------------------------------------------------------------
+    # 選んだ音の履歴（＝最終候補）
+    # ------------------------------------------------------------------
+    # 左右で選んだ音（第2段階で親に選んだ個体・ガチャで選んだ出発点・ガチャへ
+    # 持ち帰った個体）は自動で履歴に入る。選ぶこと自体が「気に入った」という意思表示
+    # なので、別途控える操作を求めない。選ばなかったが残したい音は「★ 残す」で足す。
+    # 最後に履歴の中から1つを最終音声として確定する。
+    # 履歴は純粋な記録で、生成には関与しない（CACIE の Re-inject に当たる操作は持たない）。
+
+    HISTORY_REASONS = {"selected": "選択", "returned": "ガチャへ", "star": "★"}
+
+    @staticmethod
+    def _sound_key(genotype) -> str:
+        """同じ音かの判定キー。c と x_T が同一なら、決定的 DDIM のため音も同一になる。
+
+        エリートを毎世代選び直したときや、ガチャで選んだ出発点が第2段階の個体0として
+        再び選ばれたとき、ファイルは別でも音は同じなので履歴に重複させない。
+        """
+        h = hashlib.sha1()
+        for t in (getattr(genotype, "embedding", None), getattr(genotype, "x_T", None)):
+            if t is not None:
+                h.update(t.detach().float().cpu().contiguous().numpy().tobytes())
+        return h.hexdigest()
+
+    def add_to_history(self, pick: Optional[Dict], reason: str) -> bool:
+        """履歴に1件足す（同じ音が既にあれば足さない）。足したら True。"""
+        if not pick:
+            return False
+        history = self.__dict__.setdefault("selection_history", [])
+        if any(h.get("key") == pick.get("key") for h in history):
+            return False
+        item = {**pick, "no": len(history) + 1, "reason": reason}
+        history.append(item)
+        self._log({
+            "timestamp": datetime.now().isoformat(),
+            "action": "history_add",
+            "reason": reason,
+            "history_no": item["no"],
+            "source": item.get("source"),
+            "label": item.get("label"),
+            "audio_path": item.get("path"),
+            "provenance": item.get("provenance"),
+            "history_size": len(history),
+        })
+        return True
+
+    def _history_choice(self, item: Dict) -> str:
+        text = f"#{item['no']} {item.get('label', '')}（{self.HISTORY_REASONS.get(item['reason'], '')}）"
+        if item.get("prompt"):
+            text += f"「{item['prompt']}」"
+        return text
+
+    def history_choices(self) -> List[str]:
+        """履歴の表示用ラベル（新しい順）。"""
+        return [self._history_choice(h)
+                for h in reversed(self.__dict__.get("selection_history", []))]
+
+    def history_item(self, choice: Optional[str]) -> Optional[Dict]:
+        """表示用ラベルから履歴の1件を引く。"""
+        if not choice or not choice.startswith("#"):
+            return None
+        try:
+            no = int(choice[1:].split()[0])
+        except ValueError:
+            return None
+        for h in self.__dict__.get("selection_history", []):
+            if h["no"] == no:
+                return h
+        return None
+
+    def _pick_paths(self, present_path: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+        """提示用のパスと、客観分析（MFCC）に使う全長のパスを返す。"""
+        source = getattr(self.iec_system, "presentation_source", {}) or {}
+        return present_path, source.get(present_path, present_path)
+
     def make_iec_final_pick(self, index: int) -> Optional[Dict]:
-        """提案条件で、現在の世代の個体を最終候補として控える（生成には関与しない）。
+        """右側（第2段階）の個体を最終候補として控える。
 
         個体群は世代ごとに入れ替わるので、選んだ時点の出自とパスをここで固定する。
         """
         if not (0 <= index < len(self.current_results)):
             return None
         genotype = self.current_results[index][0]
-        present_path = (self.current_audio_paths[index]
-                        if index < len(self.current_audio_paths) else None)
-        source = getattr(self.iec_system, "presentation_source", {}) or {}
+        present, full = self._pick_paths(
+            self.current_audio_paths[index] if index < len(self.current_audio_paths) else None)
+        generation = self.iec_system.population.generation_number
         return {
-            "generation": self.iec_system.population.generation_number,
+            "source": "iec",
+            "key": self._sound_key(genotype),
+            "label": f"第{generation}世代 個体{index}",
+            "generation": generation,
             "index": index,
-            "path": present_path,
-            # 客観分析（MFCC）は全長で行うので、提示用の切り出しとは別に記録する
-            "full_path": source.get(present_path, present_path),
+            "path": present,
+            "full_path": full,
             "provenance": genotype_provenance(genotype),
         }
 
-    def finalize_iec(self, final_pick: Optional[Dict]) -> str:
+    def make_gacha_final_pick(self, index: int) -> Optional[Dict]:
+        """左側（x_T ガチャ）の候補を最終候補として控える。
+
+        IEC で方向を決め切った後は x_T だけを選び直して完結することもあるので、
+        ガチャ候補も最終音声になりうる。c が進化個体由来かは出自に残る。
+        """
+        population = getattr(self.iec_system, "_seed_selection_population", None) or []
+        paths = self.seed_selection_audio_paths or []
+        if not (0 <= index < min(len(population), len(paths))):
+            return None
+        present, full = self._pick_paths(paths[index])
+        return {
+            "source": "gacha",
+            "key": self._sound_key(population[index]),
+            "label": f"ガチャ{self._gacha_round}回目 候補{index}",
+            "gacha_round": self._gacha_round,
+            "index": index,
+            "path": present,
+            "full_path": full,
+            "provenance": genotype_provenance(population[index]),
+        }
+
+    def make_text_final_pick(self, index: int) -> Optional[Dict]:
+        """手打ち条件の候補を最終候補として控える。
+
+        プロンプトは入力欄の現在値ではなく、その候補群を生成したときのものを使う。
+        """
+        paths = self.text_baseline_audio_paths or []
+        if not (0 <= index < len(paths)):
+            return None
+        present, full = self._pick_paths(paths[index])
+        used = getattr(self, "_text_baseline_last_prompt", None) or {}
+        return {
+            "source": "text",
+            # 手打ち条件は毎回新規 x_T なので、ファイルで同一性を判定すれば足りる
+            "key": present,
+            "label": f"生成{self._text_baseline_round}回目 候補{index}",
+            "prompt": used.get("ja", ""),
+            "prompt_en": used.get("en", ""),
+            "round": self._text_baseline_round,
+            "index": index,
+            "path": present,
+            "full_path": full,
+        }
+
+    def finalize_iec(self, final_pick: Optional[Dict], history_size: Optional[int] = None) -> str:
         """提案条件の最終音声を確定して記録する（手打ち条件の finalize_text_baseline に相当）。
 
-        `provenance.origin` が inject / init_inject / start_point の場合、その音は
-        第2段階の選択履歴を受け継いでいない（無作為に引いたものがそのまま残った）。
-        事後分析で「最終音声のうち進化の産物の割合」を出すのに使う。
+        右側の個体（source="iec"）も左側のガチャ候補（source="gacha"）も確定できる。
+        `provenance.carries_selection` が偽なら、その音の c は選択の履歴を受け継いでいない
+        （無作為に引いたものがそのまま残った）。事後分析で進化の寄与を測るのに使う。
         """
         if not final_pick:
             return ""
         self._log({
             "timestamp": datetime.now().isoformat(),
             "action": "iec_final",
+            "source": final_pick.get("source", "iec"),
+            "label": final_pick.get("label"),
             "generation": final_pick.get("generation"),
+            "gacha_round": final_pick.get("gacha_round"),
             "final_index": final_pick.get("index"),
             "final_audio_path": final_pick.get("path"),
             "final_full_audio_path": final_pick.get("full_path"),
             "provenance": final_pick.get("provenance"),
+            # 確定した時点の履歴の件数（どれだけの候補から選んだのか）
+            "history_size": history_size,
         })
         return final_pick.get("path") or ""
 

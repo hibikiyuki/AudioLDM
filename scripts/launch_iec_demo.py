@@ -72,6 +72,10 @@ def main():
     parser.add_argument("--anchor_floor", type=float, default=0.45,
                         help="外挿した子の cos(子, c*) の下限 (既定: 0.45)。\n"
                              "下回ったら alpha を縮める。負の値で無効")
+    parser.add_argument("--anchor_follow", type=float, default=0.0,
+                        help="c* を毎世代、選んだ個体の重心へこの割合だけ寄せる (既定: 0 = 固定)。\n"
+                             "c* は注入の中心・注入帯・外挿の下限の基準なので、固定だと探索が\n"
+                             "出発点につなぎ止められる。0.3〜0.6 でハズレ出発からの回復が良くなる")
     parser.add_argument("--port", type=int, default=8080,
                         help="サーバーポート番号 (デフォルト: 8080)")
     parser.add_argument("--share", action="store_true",
@@ -128,6 +132,8 @@ def main():
         parser.error("--extrap_alpha は lo,hi で 1.0 <= lo <= hi にしてください")
     extrap_alpha_range = (lo, hi)
     anchor_floor = args.anchor_floor if args.anchor_floor >= 0 else None
+    if not (0.0 <= args.anchor_follow < 1.0):
+        parser.error("--anchor_follow は 0 以上 1 未満にしてください")
 
     semantic_pool = None
     if args.semantic_pool:
@@ -151,6 +157,7 @@ def main():
             cond_crossover=args.cond_crossover,
             extrap_alpha_range=extrap_alpha_range,
             anchor_floor=anchor_floor,
+            anchor_follow=args.anchor_follow,
             share=args.share,
             server_port=args.port,
             mode=args.mode,
