@@ -21,6 +21,7 @@ UI は一切含まない。
 """
 
 import gradio as gr
+from typing import Optional
 
 from audioldm.iec_gradio import IECInterface
 from audioldm.prompt_pool import DEFAULT_DEMO_PROMPT, DEMO_PROMPT_EXAMPLES
@@ -33,6 +34,9 @@ CAND_COLS = 2
 
 
 CUSTOM_CSS = """
+/* お題のキーワード: 両条件で同じ見た目・同じ文言 */
+.task-banner { border: 2px solid var(--color-accent); border-radius: 10px;
+               padding: 6px 14px !important; margin-bottom: 6px; }
 /* 選んだ音の履歴: 長くなるのでスクロールさせる */
 .history-list { max-height: 420px; overflow-y: auto !important; }
 /* 候補グリッド: 2列固定トラック。表示数によらず各セル幅 = 1/2 で一定 */
@@ -242,6 +246,17 @@ RANGE_SLIDER_JS = """
 """
 
 
+def task_banner(task_keyword: Optional[str]) -> None:
+    """お題のキーワードを画面上部に出す（両条件で同じ文言。gr.Blocks の中で呼ぶ）。
+
+    指導教員の提言（2026-10-20）：好みを漠然と聞くより、実験者が指定したキーワードに
+    近づいていると感じるかを評価する。被験者が常にお題を確認できるようにする。
+    """
+    if task_keyword:
+        gr.Markdown(f"### お題：「{task_keyword}」\nこの言葉に近いと感じる音を探してください。",
+                    elem_classes=["task-banner"])
+
+
 def build_history_area(interface: IECInterface, finalize, intro: str):
     """選んだ音の履歴（＝最終候補）を組み立てる。gr.Blocks の中で呼ぶこと。
 
@@ -314,6 +329,7 @@ def create_demo_interface(
     condition: str = None,
     participant_id: str = None,
     target_prompt_id: str = None,
+    task_keyword: str = None,
     order: str = None,
     output_dir: str = "./output/iec_gradio",
     injection_band=None,
@@ -332,6 +348,8 @@ def create_demo_interface(
     extrap_alpha_range=(1.1, 1.5),
     anchor_floor=0.45,
     anchor_follow=0.0,
+    selection_feedback: bool = True,
+    method_label: str = None,
 ) -> gr.Blocks:
     """CLAP-IEC デモ専用インターフェースを構築する。
 
@@ -350,6 +368,7 @@ def create_demo_interface(
         condition=condition,
         participant_id=participant_id,
         target_prompt_id=target_prompt_id,
+        task_keyword=task_keyword,
         order=order,
         injection_band=injection_band,
         prompt_pool=prompt_pool,
@@ -366,6 +385,7 @@ def create_demo_interface(
         extrap_alpha_range=extrap_alpha_range,
         anchor_floor=anchor_floor,
         anchor_follow=anchor_follow,
+        selection_feedback=selection_feedback,
     )
     # デモは常に conditioning モードで動作する
     interface.iec_system.ga_mode = "conditioning"
@@ -375,14 +395,15 @@ def create_demo_interface(
                    js=RANGE_SLIDER_JS) as demo:
         if is_single:
             gr.Markdown(
-                "## 🎼 AudioLDM-IEC（方法2）\n"
+                f"## 🎼 AudioLDM-IEC（{method_label or '方法2'}）\n"
                 "プロンプトを決めて開始し、提示された候補から好みを選んで進化させる。"
             )
         else:
             gr.Markdown(
-                "## 🎼 AudioLDM-IEC（方法1）\n"
+                f"## 🎼 AudioLDM-IEC（{method_label or '方法1'}）\n"
                 "**左**で音の質感（x_T）を選び → **右**で音楽的方向（CLAP）を進化させる。"
             )
+        task_banner(task_keyword)
 
         # 状態: ガチャ選択 = 単一 index (未選択は -1), IEC選択 = index のリスト
         cand_selected_state = gr.State(-1)
@@ -836,6 +857,7 @@ def create_text_baseline_interface(
     condition: str = None,
     participant_id: str = None,
     target_prompt_id: str = None,
+    task_keyword: str = None,
     order: str = None,
     output_dir: str = "./output/iec_gradio",
     injection_band=None,
@@ -850,6 +872,7 @@ def create_text_baseline_interface(
     ddim_steps: int = 50,
     guidance_scale: float = 2.5,
     present_seconds=None,
+    method_label: str = None,
 ) -> gr.Blocks:
     """テキスト手打ちベースライン専用インターフェース（ユーザスタディ 条件B）。
 
@@ -866,6 +889,7 @@ def create_text_baseline_interface(
         condition=condition,
         participant_id=participant_id,
         target_prompt_id=target_prompt_id,
+        task_keyword=task_keyword,
         order=order,
         injection_band=injection_band,
         prompt_pool=prompt_pool,
@@ -885,10 +909,11 @@ def create_text_baseline_interface(
     with gr.Blocks(title="AudioLDM Text Baseline", css=CUSTOM_CSS,
                    js=EXCLUSIVE_AUDIO_JS) as demo:
         gr.Markdown(
-            "## ⌨️ AudioLDM（方法2）\n"
+            f"## ⌨️ AudioLDM（{method_label or '方法2'}）\n"
             "プロンプトを入力して生成 → 気に入った音を「★ 残す」で履歴に残す（いくつでも）。"
             "思う音にならなければ**プロンプトを書き換えて再生成**してください。"
         )
+        task_banner(task_keyword)
 
         with gr.Row():
             prompt_box = gr.Textbox(
@@ -963,6 +988,7 @@ def launch_demo_interface(
     condition: str = None,
     participant_id: str = None,
     target_prompt_id: str = None,
+    task_keyword: str = None,
     order: str = None,
     output_dir: str = "./output/iec_gradio",
     injection_band=None,
@@ -981,6 +1007,8 @@ def launch_demo_interface(
     extrap_alpha_range=(1.1, 1.5),
     anchor_floor=0.45,
     anchor_follow=0.0,
+    selection_feedback: bool = True,
+    method_label: str = None,
 ):
     """デモ専用インターフェースを起動する（mode によりUIを切り替える）。"""
     if mode == "text_baseline":
@@ -992,6 +1020,7 @@ def launch_demo_interface(
             condition=condition,
             participant_id=participant_id,
             target_prompt_id=target_prompt_id,
+            task_keyword=task_keyword,
             order=order,
             output_dir=output_dir,
             translate_backend=translate_backend,
@@ -1000,6 +1029,7 @@ def launch_demo_interface(
             ddim_steps=ddim_steps,
             guidance_scale=guidance_scale,
             present_seconds=present_seconds,
+            method_label=method_label,
         )
     else:
         demo = create_demo_interface(
@@ -1010,6 +1040,7 @@ def launch_demo_interface(
             condition=condition,
             participant_id=participant_id,
             target_prompt_id=target_prompt_id,
+            task_keyword=task_keyword,
             order=order,
             output_dir=output_dir,
             injection_band=injection_band,
@@ -1028,6 +1059,8 @@ def launch_demo_interface(
             extrap_alpha_range=extrap_alpha_range,
             anchor_floor=anchor_floor,
             anchor_follow=anchor_follow,
+            selection_feedback=selection_feedback,
+            method_label=method_label,
         )
     demo.launch(share=share, server_port=server_port, server_name="0.0.0.0")
 

@@ -76,6 +76,13 @@ def main():
                         help="c* を毎世代、選んだ個体の重心へこの割合だけ寄せる (既定: 0 = 固定)。\n"
                              "c* は注入の中心・注入帯・外挿の下限の基準なので、固定だと探索が\n"
                              "出発点につなぎ止められる。0.3〜0.6 でハズレ出発からの回復が良くなる")
+    parser.add_argument("--no_feedback", action="store_true",
+                        help="選択非反映条件（ユーザスタディの対照 N）。画面・操作・第1段階は提案と\n"
+                             "同じだが、第2段階の次世代に選択を使わず、毎世代 c* のまわりから注入だけで\n"
+                             "作り直す（エリート・外挿・変異・追随なし）。two_axis でのみ有効")
+    parser.add_argument("--method_label", type=str, default=None,
+                        help="画面の見出しに出す方法名（例: 方法3）。3条件では提示順で呼ぶので\n"
+                             "被験者ごとに指定する。未指定なら two_axis=方法1 / text_baseline=方法2")
     parser.add_argument("--port", type=int, default=8080,
                         help="サーバーポート番号 (デフォルト: 8080)")
     parser.add_argument("--share", action="store_true",
@@ -92,6 +99,9 @@ def main():
                         help="被験者ID。指定時は output/<participant>/<condition>/ に保存")
     parser.add_argument("--target_prompt_id", type=str, default=None,
                         help="お題(ターゲットプロンプト)の識別子")
+    parser.add_argument("--task_keyword", type=str, default=None,
+                        help="お題のキーワード（例：「元気の出る曲」）。両条件の画面上部に同じ文言で出し、\n"
+                             "session_meta.json と各ログに記録する（指導教員の提言 2026-10-20）")
     parser.add_argument("--order", type=str, default=None,
                         help="提示順 (例: AB / BA)")
     parser.add_argument("--translate_backend", type=str, default="auto",
@@ -134,6 +144,8 @@ def main():
     anchor_floor = args.anchor_floor if args.anchor_floor >= 0 else None
     if not (0.0 <= args.anchor_follow < 1.0):
         parser.error("--anchor_follow は 0 以上 1 未満にしてください")
+    if args.no_feedback and args.mode != "two_axis":
+        parser.error("--no_feedback は --mode two_axis でのみ使えます")
 
     semantic_pool = None
     if args.semantic_pool:
@@ -158,12 +170,15 @@ def main():
             extrap_alpha_range=extrap_alpha_range,
             anchor_floor=anchor_floor,
             anchor_follow=args.anchor_follow,
+            selection_feedback=not args.no_feedback,
+            method_label=args.method_label,
             share=args.share,
             server_port=args.port,
             mode=args.mode,
             condition=args.condition,
             participant_id=args.participant_id,
             target_prompt_id=args.target_prompt_id,
+            task_keyword=args.task_keyword,
             order=args.order,
             output_dir=args.output_dir,
             injection_band=injection_band,

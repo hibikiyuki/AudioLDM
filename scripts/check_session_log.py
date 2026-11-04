@@ -81,7 +81,8 @@ def main() -> int:
     for k in ("backend", "backend_model", "duration", "present_seconds", "ddim_steps",
               "guidance_scale", "population_size", "injection_band", "prompt_pool_size",
               "cond_crossover", "extrap_alpha_range", "anchor_floor", "anchor_follow",
-              "translate_backend",
+              "selection_feedback",
+              "translate_backend", "task_keyword",
               "condition", "participant_id"):
         print(f"     {k:20s} {meta.get(k)}")
 
@@ -114,7 +115,25 @@ def main() -> int:
             print(f"     注入の α: {alphas}" + ("（途中で変わっている）" if len(alphas) > 1 else ""))
         cx = Counter(e.get("cond_crossover") for e in evolves)
         want = meta.get("cond_crossover")
-        if want == "extrapolate" and cx.get("extrapolate", 0) == 0:
+        if meta.get("selection_feedback") is False:
+            # 選択非反映条件: 第2段階の候補は毎世代すべて注入、c* は動かない
+            # ガチャから戻ると第2段階の初期個体群（出発点＋注入）が再び並ぶので、
+            # 「交叉・変異を経た個体」が一度も提示されていないことだけを見る
+            evolved = [e.get("generation") for e in evolves
+                       if "evolved" in (e.get("presented_origins") or [])]
+            moved = [e.get("generation") for e in evolves
+                     if e.get("anchor_cos_to_start") is not None and e["anchor_cos_to_start"] < 0.9999]
+            if any(e.get("selection_feedback") is not False for e in evolves):
+                say(NG, "選択非反映の指定なのに、選択を反映した世代があります")
+            elif cx.get("extrapolate") or cx.get("interpolate"):
+                say(NG, f"選択非反映の指定なのに交叉が使われています: {dict(cx)}")
+            elif moved:
+                say(NG, f"選択非反映の指定なのに c* が動いた世代があります: {moved}")
+            else:
+                say(OK, "選択非反映: 交叉なし・c* 固定")
+            if evolved:
+                say(NG, f"交叉・変異を経た個体を提示した世代があります: {evolved}")
+        elif want == "extrapolate" and cx.get("extrapolate", 0) == 0:
             say(NG, "外挿の指定なのに一度も外挿されていません")
         elif cx.get("interpolate") and want == "extrapolate":
             say(WARN, f"内挿にフォールバックした世代が {cx['interpolate']} 回（全個体を選んだ世代）")

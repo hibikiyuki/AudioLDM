@@ -24,7 +24,8 @@ class IECInterface:
     # 各インタラクションログのエントリに複製するメタ情報。
     # 生成条件（model_name / duration / ddim_steps など）はここに含めず、
     # session_meta.json にのみ保存する。
-    PER_ENTRY_META_KEYS = ("condition", "participant_id", "target_prompt_id", "order")
+    PER_ENTRY_META_KEYS = ("condition", "participant_id", "target_prompt_id", "order",
+                           "task_keyword")
 
     def __init__(
         self,
@@ -35,6 +36,7 @@ class IECInterface:
         condition: Optional[str] = None,
         participant_id: Optional[str] = None,
         target_prompt_id: Optional[str] = None,
+        task_keyword: Optional[str] = None,
         order: Optional[str] = None,
         injection_band: Optional[Tuple[float, float]] = None,
         prompt_pool: Optional[List[str]] = None,
@@ -51,6 +53,7 @@ class IECInterface:
         extrap_alpha_range: Tuple[float, float] = (1.1, 1.5),
         anchor_floor: Optional[float] = 0.45,
         anchor_follow: float = 0.0,
+        selection_feedback: bool = True,
     ):
         self.output_dir = output_dir
         # 第2段階の交叉: "extrapolate"（非選択→選択の先へ延長, 既定）/ "interpolate"（従来）
@@ -65,6 +68,12 @@ class IECInterface:
         else:
             print("第2段階の交叉: 内挿（従来）")
         print(f"c* の追随: {'選択の重心へ ' + str(self.anchor_follow) if self.anchor_follow > 0 else 'なし（固定）'}")
+        # False で選択非反映条件（ユーザスタディの対照 N）: 画面・操作・第1段階は提案と同じだが、
+        # 第2段階の次世代に選択を使わず、毎世代 c* のまわりから注入だけで作り直す
+        # （エリート・外挿・変異・追随なし）。選んだ音は履歴には入る
+        self.selection_feedback = bool(selection_feedback)
+        if not self.selection_feedback:
+            print("第2段階: 選択非反映（毎世代、c* のまわりから注入だけで作り直す）")
         os.makedirs(output_dir, exist_ok=True)
         # 初期化フェーズの方向語を画面に出すか（既定は出さない。上の注記参照）
         self.show_directions = show_directions
@@ -102,6 +111,8 @@ class IECInterface:
             "condition": condition,
             "participant_id": participant_id,
             "target_prompt_id": target_prompt_id,
+            # お題のキーワード（例：「元気の出る曲」）。被験者はこれに近づける
+            "task_keyword": task_keyword,
             "order": order,
             # --- 生成条件（事後検証用） ---
             "model_name": model_name,
@@ -123,6 +134,7 @@ class IECInterface:
             "extrap_alpha_range": list(extrap_alpha_range),
             "anchor_floor": anchor_floor,
             "anchor_follow": float(anchor_follow),
+            "selection_feedback": bool(selection_feedback),
         }
 
         # セッション状態
@@ -686,6 +698,10 @@ class IECInterface:
                 # 選んだ個体は進化の前に履歴へ（進化後は個体群が入れ替わる）
                 for i in selected_checkboxes:
                     self.add_to_history(self.make_iec_final_pick(i), "selected")
+                feedback = getattr(self, "selection_feedback", True)
+                if not feedback:
+                    # 選択非反映条件: 全枠を c* のまわりの注入にし、c* も動かさない
+                    elite_count, random_sample_count = 0, self.iec_system.population_size
                 self.current_results, conv_info = self.iec_system.evolve_population_conditioning(
                     selected_indices=selected_checkboxes,
                     mutation_mu_range=(float(mutation_mu_min), float(mutation_mu_max)),
@@ -698,8 +714,11 @@ class IECInterface:
                     crossover_type=self.cond_crossover,
                     extrap_alpha_range=self.extrap_alpha_range,
                     anchor_floor=self.anchor_floor,
-                    anchor_follow=getattr(self, "anchor_follow", 0.0),
+                    anchor_follow=getattr(self, "anchor_follow", 0.0) if feedback else 0.0,
                 )
+                if not feedback:
+                    # 交叉の枠が無いので、外挿・内挿のどちらも使っていない
+                    conv_info["crossover_type"] = "none"
                 convergence_text = self._format_convergence_warning(conv_info)
             else:
                 self.current_results = self.iec_system.evolve_population(
@@ -745,6 +764,8 @@ class IECInterface:
                 "anchor_cos_to_start": conv_info.get("anchor_cos_to_start"),
                 # 注入の α（第2段階の初期個体群と同じ値）
                 "inject_alpha": conv_info.get("inject_alpha"),
+                # False なら選択非反映条件（選んだ音を次の候補に使っていない）
+                "selection_feedback": getattr(self, "selection_feedback", True),
                 "presented_origins": presented_origins,
                 "selected_origins": selected_origins,
                 "presented_carries_selection": presented_carries,

@@ -35,6 +35,8 @@ import json
 import os
 import sys
 import urllib.request
+
+import numpy as np
 from pathlib import Path
 from typing import Dict, List
 
@@ -74,6 +76,101 @@ BLOCK_EXACT = (
     "music", "song", "track", "tune", "sound", "sounds", "audio",
     "soundtrack", "advertisement", "piece", "performance",
 )
+
+
+# ── 説明文プール用 ─────────────────────────────────────────────────
+# 説明文は文章なので、短い語のブロックリスト（"recording" "studio" など）は使えない
+# （"This is a recording of …" のような普通の説明文まで消える）。説明文用に別に持つ。
+CAPTION_BLOCK = (
+    # 録音品質の悪さ（音楽の中身ではなく録音の話）
+    "low quality", "poor quality", "bad quality", "poor audio", "low-quality",
+    "noisy", "amateur", "muffled", "distorted audio",
+    # 音楽でない音が主役のもの
+    "applause", "announcement", "narration", "speech", "talking", "crowd noise",
+    # 効果音・生活音（MusicCaps には効果音主体のクリップが混ざる。MusicLDM では雑音になる）
+    # "video game" は大半がチップチューン（音楽）なので残す
+    "sound effect", "explosion", "gunshot", "baby", "cries", "groan", "barking", "dog bark",
+    "engine", "laugh", "footstep", "beep", "alarm", "tv static",
+)
+# 歌声を含む説明文の判定。MusicLDM は歌声をうまく作れず雑音になるので、既定で除く
+VOCAL_WORDS = ("vocal", "sings", "singer", "singing", " rap", "rapper", "choir", "voice", "lyrics")
+
+
+def caption_has_vocals(caption: str) -> bool:
+    c = caption.lower()
+    if "no singer" in c or "no vocal" in c or "without vocals" in c:
+        return False
+    return any(w in c for w in VOCAL_WORDS)
+
+
+def extract_captions(csv_path: Path, keep_vocals: bool) -> list:
+    """MusicCaps の説明文を、品質・非音楽・（既定で）歌声の判定で絞って返す。"""
+    out, n_all, n_block, n_vocal = [], 0, 0, 0
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            n_all += 1
+            cap = " ".join(row.get("caption", "").split())
+            if not cap:
+                continue
+            if any(b in cap.lower() for b in CAPTION_BLOCK):
+                n_block += 1
+                continue
+            if not keep_vocals and caption_has_vocals(cap):
+                n_vocal += 1
+                continue
+            out.append(cap)
+    print(f"  説明文 {n_all:,} 本 → 品質・非音楽で除外 -{n_block:,}"
+          + ("" if keep_vocals else f" / 歌声で除外 -{n_vocal:,}") + f" → {len(out):,} 本")
+    return sorted(set(out))
+
+
+def suggest_band(word_emb_path: Path, cap_emb_path: Path, band=(0.50, 0.80),
+                 n_ref: int = 200, seed: int = 0) -> None:
+    """語のプールで使っている注入帯と同じ「意味」になる、説明文プールの帯を提案する。
+
+    注入帯は「c* と関連はあるが違う方向」だけを引くためのもの。説明文は文の形が共通なので
+    cos が全体に高く、語のプールの値 [0.50, 0.80] をそのまま使うと意味が変わる。
+    そこで、語のプールで帯の上下端が c* ごとの近さの分布の何パーセント点に当たるかを測り、
+    説明文プールで同じパーセント点に当たる値を帯にする（分位を揃える）。
+    """
+    import torch
+    import torch.nn.functional as F
+
+    def load(path):
+        d = torch.load(path, map_location="cpu", weights_only=False)
+        return F.normalize(d["embeddings"].reshape(len(d["terms"]), -1).float(), dim=-1)
+
+    W, C = load(word_emb_path), load(cap_emb_path)
+    g = torch.Generator().manual_seed(seed)
+
+    def sims_from_refs(M):
+        idx = torch.randperm(len(M), generator=g)[:n_ref]
+        S = M[idx] @ M.T
+        S[torch.arange(len(idx)), idx] = float("nan")       # 自分自身は除く
+        return S
+
+    Sw = sims_from_refs(W)
+    lo, hi = band
+    q_lo = float(torch.nanmean((Sw < lo).float().nan_to_num(0).sum(1) / (~Sw.isnan()).sum(1)))
+    q_hi = float(torch.nanmean((Sw <= hi).float().nan_to_num(0).sum(1) / (~Sw.isnan()).sum(1)))
+    frac_w = q_hi - q_lo
+
+    Sc = sims_from_refs(C)
+    vals_lo, vals_hi = [], []
+    for row in Sc:
+        r = row[~row.isnan()]
+        vals_lo.append(float(torch.quantile(r, q_lo)))
+        vals_hi.append(float(torch.quantile(r, min(q_hi, 1.0))))
+    c_lo, c_hi = float(np.median(vals_lo)), float(np.median(vals_hi))
+    inband = ((Sc >= c_lo) & (Sc <= c_hi)).float().sum(1) / (~Sc.isnan()).sum(1)
+
+    print("\n--- 注入帯の提案（分位を語のプールに揃える）---")
+    print(f"  語のプール: 帯 [{lo:.2f}, {hi:.2f}] は、c* ごとの近さの分布の "
+          f"{q_lo * 100:.1f}〜{q_hi * 100:.1f} パーセント点（帯に入る割合 平均 {frac_w * 100:.1f}%）")
+    print(f"  説明文プール: 同じパーセント点 → **[{c_lo:.2f}, {c_hi:.2f}]**"
+          f"（帯に入る割合 平均 {float(inband.mean()) * 100:.1f}%、"
+          f"1本あたり 平均 {float(inband.mean()) * len(C):.0f} 本）")
+    print(f"  起動時: --injection_band {c_lo:.2f},{c_hi:.2f}")
 
 
 def download(url: str, dest: Path) -> Path:
@@ -130,6 +227,13 @@ def main() -> int:
                     help="モデル名。未指定ならバックエンドの既定")
     ap.add_argument("--no-block", action="store_true",
                     help="録音品質語のブロックリストを適用しない")
+    ap.add_argument("--source", choices=["aspects", "captions"], default="aspects",
+                    help="aspects: aspect_list の短い語（従来）/ captions: 音楽家が書いた説明文そのもの。\n"
+                         "短い語は素朴なプロンプトと同じ種類で、いくつ混ぜても作り込んだ文章の条件に届かない\n"
+                         "（CLAP 上で5語混ぜて 0.75〜0.81、説明文なら 0.85〜0.90）。説明文プールなら、\n"
+                         "利用者は何も書かずに作り込みの水準の条件から探索できる")
+    ap.add_argument("--keep-vocals", action="store_true",
+                    help="（captions のみ）歌声を含む説明文も残す。既定は除く（MusicLDM は歌声を作れない）")
     args = ap.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -140,6 +244,8 @@ def main() -> int:
     print("=" * 64)
 
     csv_path = download(MUSICCAPS_URL, cache_dir / "musiccaps-public.csv")
+    if args.source == "captions":
+        return build_caption_pool(args, csv_path)
     cnt = extract_aspects(csv_path)
     print(f"\n異なり方向語: {len(cnt):,}")
 
@@ -193,6 +299,12 @@ def main() -> int:
         print("\n埋め込みの事前計算は --embed --backend {audioldm,musicldm} で行う")
         return 0
 
+    embed_pool(args, pool_path, terms)
+    return 0
+
+
+def embed_pool(args, pool_path: Path, terms: list) -> Path:
+    """プールの CLAP テキスト埋め込みを、モデル名つきで保存する。"""
     # ------------------------------------------------------------------
     print("\n" + "=" * 64)
     print(" CLAP 埋め込みの事前計算")
@@ -226,6 +338,45 @@ def main() -> int:
     size_mb = emb_path.stat().st_size / 1024 ** 2
     print(f"\n✅ 埋め込みを保存: {emb_path}（{size_mb:.1f} MB）")
     print(f"   backend={args.backend} / model={be.model_name}")
+    return emb_path
+
+
+
+
+def build_caption_pool(args, csv_path: Path) -> int:
+    """説明文プール（semantic_pool_captions.json）を作る。"""
+    print("\n説明文プール（音楽家が書いた説明文そのもの）")
+    caps = extract_captions(csv_path, keep_vocals=args.keep_vocals)
+    pool_path = args.out_dir / "semantic_pool_captions.json"
+    meta = {
+        "source": "google/MusicCaps (caption)",
+        "source_url": MUSICCAPS_URL,
+        "source_license": "CC BY-SA 4.0",
+        "source_citation": (
+            "Agostinelli et al., MusicLM: Generating Music From Text, arXiv:2301.11325 (2023)"
+        ),
+        "derived_work_license": "CC BY-SA 4.0 (inherited from MusicCaps)",
+        "kind": "captions",
+        "caption_block": list(CAPTION_BLOCK),
+        "keep_vocals": args.keep_vocals,
+        "size": len(caps),
+        "terms": caps,
+    }
+    with open(pool_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+    print(f"\n✅ 説明文プールを保存: {pool_path}（{len(caps):,} 本）")
+    for c in caps[:3]:
+        print(f"    例: {c[:110]}…")
+    if not args.embed:
+        print("\n埋め込みと注入帯の提案は --embed --backend {audioldm,musicldm} で行う")
+        return 0
+    emb_path = embed_pool(args, pool_path, caps)
+    from audioldm.prompt_pool import pool_embeddings_path
+    word_emb = Path(pool_embeddings_path(str(args.out_dir / "semantic_pool.json"), args.backend))
+    if word_emb.exists():
+        suggest_band(word_emb, emb_path)
+    else:
+        print(f"\n（語のプールの埋め込み {word_emb} が無いので、注入帯の提案は省略）")
     return 0
 
 
