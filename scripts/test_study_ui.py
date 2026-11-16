@@ -262,7 +262,9 @@ def main() -> int:
     tmp = tempfile.mkdtemp()
     demo, c, itf = make(tmp, "P")
     labels = {b.value for b in demo.blocks.values() if isinstance(b, gr.Button)}
-    check("確認の「やり直す」「やめる」がある", {"やり直す", "やめる"} <= labels)
+    from audioldm.study_ui import CONFIRM_NO, CONFIRM_TEXT, CONFIRM_YES  # noqa: E402
+    check("確認のボタンが、消すほう・続けるほうを名前で言う",
+          {CONFIRM_YES, CONFIRM_NO} <= labels and "消して" in CONFIRM_YES and "続ける" in CONFIRM_NO)
     groups = [b for b in demo.blocks.values()
               if isinstance(b, gr.Group) and "confirm-box" in (b.elem_classes or [])]
     check("確認は最初は隠れている", len(groups) == 1 and groups[0].visible is False)
@@ -280,7 +282,8 @@ def main() -> int:
     from summarize_study_logs import summarize_session as _sum  # noqa: E402
     check("集計：やめた回数", _sum(Path(tmp))["n_restart_cancel"] == 1)
     check("確認の文に専門用語がない",
-          not any(w in m for m in (MSG["restart_ask"], MSG["restart_cancel"], MSG["left_help"])
+          not any(w in m for m in (MSG["restart_ask"], MSG["restart_cancel"], MSG["left_help"],
+                                   CONFIRM_TEXT, CONFIRM_YES, CONFIRM_NO)
                   for w in FORBIDDEN))
 
     print("\n" + "=" * 56)

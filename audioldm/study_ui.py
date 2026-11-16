@@ -69,9 +69,9 @@ MSG = {
     "left_help": "気に入った音を1つ選んで「この音で右へ」。"
                  "「候補を出す」を押すたびに、それまでと関係のない新しい候補が出ます。"
                  "右で続けている探索はそこで終わります（残した音は消えません）。",
-    "restart_ask": "最初からやり直しますか？　右で続けている探索はここで終わります"
-                   "（残した音は消えません）。下の「やり直す」か「やめる」を押してください。",
-    "restart_cancel": "やり直しをやめました。このまま続けられます。",
+    "restart_ask": "「候補を出す」を押すと、右の候補が消えて最初からやり直しになります。"
+                   "左の下の確認から、どちらかを選んでください。",
+    "restart_cancel": "やり直さずに、右の候補を残しました。このまま続けられます。",
     "text_intro": (
         "欲しい音を日本語で書いて「生成」を押すと、{n}個の音が出ます。"
         "思う音にならなければ、書き換えて生成し直してください。"
@@ -90,6 +90,14 @@ MSG = {
 }
 
 HISTORY_MARK = {"selected": "", "returned": "", "star": "★"}
+
+
+# やり直しの確認（右へ進んだ後に「候補を出す」を押したとき）。
+# ボタンの名前だけで、どちらが消すほうか分かるようにする
+CONFIRM_TEXT = ("**右の候補を消して、最初からやり直しますか？**  \n"
+                "左に関係のない新しい候補が出ます。右の候補は消えます（残した音は消えません）。")
+CONFIRM_NO = "やり直さずに右を続ける"
+CONFIRM_YES = "右を消して最初からやり直す"
 
 
 def _failed(message: str) -> bool:
@@ -346,7 +354,11 @@ footer { display: none !important; }
     border: 2px solid #c0392b !important; border-radius: 6px !important;
     padding: 8px 10px !important; margin: 6px 0 !important;
 }
-.confirm-text p { margin: 0 0 6px 0 !important; font-size: 14px; font-weight: 600; }
+.confirm-text p { margin: 0 0 6px 0 !important; font-size: 14px; }
+.reset-btn {
+    background: #fff !important; color: #c0392b !important;
+    border: 1px solid #c0392b !important; font-weight: 600 !important;
+}
 .translation p { font-size: 13px; margin: 0 !important; }
 """
 
@@ -428,11 +440,10 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
                 gen_btn = gr.Button("候補を出す", variant="primary")
                 # 右へ進んだ後に押したときだけ出す確認（うっかり押して探索を失わないように）
                 with gr.Group(visible=False, elem_classes=["confirm-box"]) as confirm_box:
-                    gr.Markdown("最初からやり直しますか？　右で続けている探索はここで終わります"
-                                "（残した音は消えません）。", elem_classes=["confirm-text"])
+                    gr.Markdown(CONFIRM_TEXT, elem_classes=["confirm-text"])
                     with gr.Row():
-                        yes_btn = gr.Button("やり直す", variant="stop", size="sm")
-                        no_btn = gr.Button("やめる", variant="primary", size="sm")
+                        no_btn = gr.Button(CONFIRM_NO, variant="primary", size="sm")
+                        yes_btn = gr.Button(CONFIRM_YES, size="sm", elem_classes=["reset-btn"])
                 l_cells, l_audios, l_btns, l_stars = [], [], [], []
                 with gr.Column(elem_classes=["grid2"]):
                     for i in range(K):

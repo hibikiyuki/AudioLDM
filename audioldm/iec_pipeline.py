@@ -1139,6 +1139,7 @@ class AudioLDM_IEC:
 
         if base_embedding is None:
             # 新しく始めるので、c* はまだ一度も進化を経ていない
+            self.reset_inject_history()
             self._anchor_evolved = False
             self._anchor_returns = 0
             self._anchor_follows = 0
@@ -1506,9 +1507,13 @@ class AudioLDM_IEC:
         keep_base = keep_base and c_base is not None
         n_inject = self.population_size - (1 if keep_base else 0)
 
+        if base_embedding is None:
+            # プロンプトから新しく始める（デモ画面）。注入済みの記録を消す
+            self.reset_inject_history()
+
         # rand_prompt の選択は seed に依存させず、毎回グローバル乱数で行う
         if prompt_pool is None:
-            sampled_prompts = self._sample_pool_prompts(
+            sampled_prompts = self._sample_inject_prompts(
                 n_inject, weighted=weighted_b2, ref_embedding=c_base)
         else:
             # カスタムプール指定時: 加重なしで np.random.choice
@@ -1621,6 +1626,40 @@ class AudioLDM_IEC:
             for p in missing:
                 self._pool_embedding_cache[p] = self._encode_text_single(p)
         return self._pool_embedding_cache
+
+    # ------------------------------------------------------------------
+    # 注入済みの説明文（同じ出発点の間は引き直さない）
+    # ------------------------------------------------------------------
+    # N は c*・x_T・α が固定なので、同じ説明文を再び注入すると、前に聴いたのと
+    # まったく同じ音が出る（帯の中は c* あたり中央値 216 件、6個×5世代で 82% の
+    # セッションで起きていた。2026-11-16）。新しい出発点（初期化の引き直し・
+    # プロンプトからの開始）で記録を消す。ガチャへの持ち帰りでは消さない。
+    def reset_inject_history(self) -> None:
+        self._injected_prompts: List[str] = []
+
+    def _inject_exclude(self, *extra: str) -> List[str]:
+        used = list(getattr(self, "_injected_prompts", []))
+        return used + [p for p in extra if p and p not in used]
+
+    def _note_injected(self, prompts: List[str]) -> None:
+        if not hasattr(self, "_injected_prompts"):
+            self._injected_prompts = []
+        for p in prompts:
+            if p not in self._injected_prompts:
+                self._injected_prompts.append(p)
+
+    def _sample_inject_prompts(self, n: int, *extra_exclude: str, **kwargs) -> List[str]:
+        """注入の説明文を n 件引く。注入済みは除く。プール全体を使い切ったとき
+        （実験のプール 1,555 件では起きない。小さな代用プールのテスト用）だけ、
+        注入済みからも引いて必ず n 件返す。"""
+        picked = self._sample_pool_prompts(n, exclude=self._inject_exclude(*extra_exclude), **kwargs)
+        if len(picked) < n:
+            more = self._sample_pool_prompts(
+                n - len(picked), exclude=list(extra_exclude) + picked, **kwargs)
+            print(f"  [注入] 未使用の説明文が {len(picked)} 件のため、{len(more)} 件を使用済みから引く")
+            picked = picked + more
+        self._note_injected(picked)
+        return picked
 
     def _sample_pool_prompts(
         self,
@@ -2035,8 +2074,10 @@ class AudioLDM_IEC:
         ref_embedding = c_base if c_base is not None else selected[0].embedding
         # SLERP B-2 のプロンプト選択は seed に依存させない。
         # injection_band が設定されていれば c* との類似度帯で候補を絞る。
-        rs_prompts = self._sample_pool_prompts(
-            actual_b2, exclude=[prompt], weighted=weighted_b2,
+        # 同じ出発点の間に一度注入した説明文は引かない（c* が動かない N では、引けば
+        # 前に聴いたのとまったく同じ音がもう一度出るため。P・N 共通の規則）
+        rs_prompts = self._sample_inject_prompts(
+            actual_b2, prompt, weighted=weighted_b2,
             ref_embedding=ref_embedding, pool=prompt_pool)
         for slot in range(actual_random):
             if slot < actual_b1:
