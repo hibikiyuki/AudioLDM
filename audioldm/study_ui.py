@@ -1,0 +1,675 @@
+"""
+ユーザスタディ用の画面（2026-11-15）
+====================================
+
+デモ画面（iec_demo_gradio.py）はオープンキャンパス用に作ったもので、参加者に見せては
+いけない部品（x_T seed 欄・候補数スライダー・進化パラメータ・長尺生成・「プロンプトから」
+開始など）や専門用語が残っていた。実験ではこの画面を使う。
+
+方針:
+  - 画面の構成はここで一から組む。ボタンを押したときの処理・ログ・P/N の切り替えは
+    IECInterface をそのまま呼ぶ（ログの形式は変えない）。
+  - P・N・T を同じ見た目にする。P と N は文言まで完全に同じ（違いは参加者に伏せる）。
+  - 参加者が変えられる設定は置かない。候補数・進化の設定は起動時に固定し、ログに残す。
+  - 状況欄の文はこの画面で作る（IECInterface のメッセージは専門用語を含み、N でも
+    「c* を継承」と出るため使わない）。
+
+画面の操作は StudyController にまとめ、Gradio に依存させない。テスト
+（scripts/test_study_ui.py）はこれを直接動かして、P と N の表示が同じことを確かめる。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple
+
+import gradio as gr
+
+from audioldm.iec_demo_gradio import EXCLUSIVE_AUDIO_JS
+from audioldm.iec_gradio import IECInterface
+
+UI_VERSION = "study_v1"
+
+# 第2段階の設定（デモ画面の既定値と同じ。参加者には見せない）
+#   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4
+STUDY_EVOLVE = {
+    "alpha": 0.4,
+    "elite": 1,
+    "p_mut": 0.7,
+    "mu_min": 0.15,
+    "mu_max": 0.35,
+    "inject": 2,
+    "weighted": True,
+}
+
+
+def _noop_progress(*_args, **_kwargs) -> None:
+    """IECInterface の進捗表示（「CLAP embedding で…」など専門用語を含む）を出さない。"""
+
+
+# ======================================================================
+# 画面の文言（P と N で共通。条件で変えてはいけない）
+# ======================================================================
+MSG = {
+    "two_axis_intro": (
+        "左で出発点を選び、右で気に入った音を選びながら次の候補を出していきます。"
+        "選んだ音は下の「残した音」に自動でたまります。"
+        "最後に、その中から1つを選んで「これに決める」を押してください。"
+    ),
+    "left_ready": "「候補を出す」を押してください。",
+    "left_shown": "左に候補を{n}個出しました。聴いて、気に入った音を1つ選び、「この音で右へ」を押してください。"
+                  "ピンとくる音がなければ、「候補を出す」でもう一度出し直せます。",
+    "left_need_one": "左で音を1つ選んでから押してください。",
+    "left_none": "先に「候補を出す」を押してください。",
+    "right_shown": "右に{n}個出しました。気に入った音を選んで（いくつでも）、「次の候補を出す」を押してください。",
+    "right_need_some": "右で気に入った音を1つ以上選んでから押してください。",
+    "right_need_one": "右で音を1つだけ選んでから押してください。",
+    "right_none": "先に左で音を選び、「この音で右へ」を押してください。",
+    "back_shown": "左に新しい候補を{n}個出しました。気に入った音を1つ選び、「この音で右へ」を押してください。",
+    "left_help": "気に入った音を1つ選んで「この音で右へ」。"
+                 "「候補を出す」を押すたびに、それまでと関係のない新しい候補が出ます。"
+                 "右で続けている探索はそこで終わります（残した音は消えません）。",
+    "restart_ask": "最初からやり直しますか？　右で続けている探索はここで終わります"
+                   "（残した音は消えません）。下の「やり直す」か「やめる」を押してください。",
+    "restart_cancel": "やり直しをやめました。このまま続けられます。",
+    "text_intro": (
+        "欲しい音を日本語で書いて「生成」を押すと、{n}個の音が出ます。"
+        "思う音にならなければ、書き換えて生成し直してください。"
+        "気に入った音は「★ 残す」で下の「残した音」にためられます。"
+        "最後に、その中から1つを選んで「これに決める」を押してください。"
+    ),
+    "text_ready": "欲しい音を書いて「生成」を押してください。",
+    "text_need_prompt": "欲しい音を書いてから「生成」を押してください。",
+    "text_shown": "{n}個の音を出しました。",
+    "star_added": "★ {label} を残しました。",
+    "star_dup": "{label} はもう残してあります。",
+    "star_none": "残せる音がありません。",
+    "decide_need": "「残した音」から1つ選んでから押してください。",
+    "decided": "{label} に決めました。実験者に声をかけてください。",
+    "error": "うまく生成できませんでした。実験者に声をかけてください。",
+}
+
+HISTORY_MARK = {"selected": "", "returned": "", "star": "★"}
+
+
+def _failed(message: str) -> bool:
+    return message.startswith("エラー") or message.startswith("⚠️")
+
+
+class StudyController:
+    """実験用画面の操作（Gradio に依存しない）。
+
+    状態は phase で持つ。左（出発点を選ぶ）と右（選んで次へ）は同時には動かさない。
+    左で候補を出し直したり、右から左へ戻ったりすると、右の候補は片づける。
+    片づけないと、古い右の候補で「次の候補を出す」が押せてしまい、どの出発点から
+    生まれた音か分かりにくくなる。
+    """
+
+    def __init__(self, interface: IECInterface, n_candidates: int):
+        self.itf = interface
+        self.n_candidates = int(n_candidates)
+        self.phase: Optional[str] = None   # None / "left" / "right"
+        self.left_paths: List[str] = []
+        self.right_paths: List[str] = []
+        self.text_paths: List[str] = []
+        self.translation_note = ""
+        # 今の出発点から右へ進んだか。進んだ後の「候補を出す」は最初からのやり直しになるので、
+        # 画面で一度確かめる（うっかり押して探索を失うのを防ぐ）。「← 左に戻る」では切れない
+        self.line_started = False
+        meta = getattr(interface, "session_meta", None)
+        if isinstance(meta, dict):
+            meta["ui"] = UI_VERSION
+            meta["n_candidates_left"] = self.n_candidates
+            meta["study_evolve"] = dict(STUDY_EVOLVE)
+            meta["play_logged"] = True   # 再生をログに残す版（集計で「記録なし」と 0 を分ける）
+
+    # ---------------- 左：出発点を選ぶ ----------------
+    def generate_left(self) -> str:
+        paths, msg, _seed = self.itf.run_seed_selection(
+            "", self.n_candidates, "", per_candidate_c=True, progress=_noop_progress)
+        if _failed(msg) or not paths:
+            return MSG["error"]
+        self.left_paths, self.right_paths, self.phase = list(paths), [], "left"
+        self.line_started = False
+        return MSG["left_shown"].format(n=len(paths))
+
+    def needs_restart_confirm(self) -> bool:
+        """「候補を出す」を押したとき、確かめてから出すか（右へ進んだ後なら確かめる）。"""
+        return self.line_started
+
+    def log_restart_confirm(self, answer: str) -> None:
+        """やり直しの確認を残す。answer: "shown"（確認を出した）/ "yes"（やり直した）/ "no"（やめた）。
+        "no" はうっかり押した回数の目安になる。"""
+        self.itf._log({"timestamp": datetime.now().isoformat(), "action": "restart_confirm",
+                       "answer": answer, "phase": self.phase})
+
+    def start_right(self, cand_index: int) -> str:
+        if self.phase != "left" or not self.left_paths:
+            return MSG["left_none"]
+        if cand_index is None or not (0 <= cand_index < len(self.left_paths)):
+            return MSG["left_need_one"]
+        paths, _info, msg, _seed = self.itf.select_seed_winner(
+            f"候補 {cand_index}", STUDY_EVOLVE["alpha"],
+            weighted_b2=STUDY_EVOLVE["weighted"], progress=_noop_progress)
+        if _failed(msg) or not paths:
+            return MSG["error"]
+        self.right_paths, self.phase = list(paths), "right"
+        self.line_started = True
+        return MSG["right_shown"].format(n=len(paths))
+
+    # ---------------- 右：選んで次へ ----------------
+    def next_right(self, selected: List[int]) -> str:
+        if self.phase != "right":
+            return MSG["right_none"]
+        if not selected:
+            return MSG["right_need_some"]
+        paths, _info, msg, _conv = self.itf.evolve_generation(
+            sorted(selected), 0.0, 0.0, STUDY_EVOLVE["elite"],
+            fresh_count=0, crossover_mode="z0", sdedit_strength=0.0,
+            p_mut=STUDY_EVOLVE["p_mut"], mutation_mu_min=STUDY_EVOLVE["mu_min"],
+            mutation_mu_max=STUDY_EVOLVE["mu_max"],
+            random_sample_count=STUDY_EVOLVE["inject"], random_b1_count=0,
+            x_T_mode="shared", weighted_b2=STUDY_EVOLVE["weighted"],
+            progress=_noop_progress)
+        if _failed(msg) or not paths:
+            return MSG["error"]
+        self.right_paths = list(paths)
+        return MSG["right_shown"].format(n=len(paths))
+
+    def back_left(self, selected: List[int]) -> str:
+        if self.phase != "right":
+            return MSG["right_none"]
+        if not selected or len(selected) != 1:
+            return MSG["right_need_one"]
+        paths, msg, _seed = self.itf.return_to_gacha(
+            list(selected), self.n_candidates, lock_region=False, progress=_noop_progress)
+        if _failed(msg) or not paths:
+            return MSG["error"]
+        self.left_paths, self.right_paths, self.phase = list(paths), [], "left"
+        return MSG["back_shown"].format(n=len(paths))
+
+    # ---------------- T：書いて生成 ----------------
+    def generate_text(self, prompt: str) -> str:
+        if not prompt or not prompt.strip():
+            return MSG["text_need_prompt"]
+        paths, _info, msg = self.itf.generate_text_baseline(prompt, progress=_noop_progress)
+        if _failed(msg) or not paths:
+            return MSG["error"]
+        self.text_paths = list(paths)
+        entry = next((e for e in reversed(self.itf.interaction_log)
+                      if e.get("action") == "text_baseline_generate"), {})
+        lines = []
+        if entry.get("translated"):
+            lines.append(f"生成に使った英文：{entry.get('prompt_en', '')}")
+            if entry.get("back_translation_ja"):
+                lines.append(f"英文を日本語に戻すと：{entry['back_translation_ja']}")
+            lines.append("意図と違っていたら、書き換えて生成し直してください。")
+        self.translation_note = "  \n".join(lines)
+        return MSG["text_shown"].format(n=len(paths))
+
+    # ---------------- 残した音（履歴） ----------------
+    @staticmethod
+    def history_label(item: Dict) -> str:
+        """履歴の表示名。先頭の「#番号」で IECInterface.history_item が引けるようにする。"""
+        no, idx = item.get("no"), (item.get("index") or 0) + 1
+        src = item.get("source")
+        if src == "gacha":
+            where = f"左 {item.get('gacha_round', 1)}回目の{idx}"
+        elif src == "iec":
+            where = f"右 {(item.get('generation') or 0) + 1}回目の{idx}"
+        else:
+            where = f"生成 {item.get('round', 1)}回目の{idx}"
+        text = f"#{no} {where}"
+        mark = HISTORY_MARK.get(item.get("reason", ""), "")
+        if mark:
+            text += f" {mark}"
+        if item.get("prompt"):
+            text += f"「{item['prompt']}」"
+        return text
+
+    def history_choices(self) -> List[str]:
+        return [self.history_label(h)
+                for h in reversed(getattr(self.itf, "selection_history", []) or [])]
+
+    def history_path(self, choice: Optional[str]) -> Optional[str]:
+        item = self.itf.history_item(choice)
+        return item["path"] if item else None
+
+    def star(self, side: str, index: int) -> str:
+        pick = {
+            "left": self.itf.make_gacha_final_pick,
+            "right": self.itf.make_iec_final_pick,
+            "text": self.itf.make_text_final_pick,
+        }[side](index)
+        if side == "left" and self.phase != "left":
+            pick = None
+        if side == "right" and self.phase != "right":
+            pick = None
+        if pick is None:
+            return MSG["star_none"]
+        label = self.history_label({**pick, "no": "", "reason": ""}).lstrip("# ").strip()
+        if self.itf.add_to_history(pick, "star"):
+            return MSG["star_added"].format(label=label)
+        return MSG["star_dup"].format(label=label)
+
+    # ---------------- 再生の記録 ----------------
+    def log_play(self, side: str, index: Optional[int] = None, event: str = "play",
+                 choice: Optional[str] = None) -> None:
+        """音の再生をログに残す（画面には何も返さない）。
+
+        side: "left" / "right" / "text"（候補）/ "history"（残した音の試聴）
+        event: "play"（再生開始。一時停止からの再開も1回と数える）/
+               "pause"（一時停止。別の音を再生して止まった場合を含む）/ "stop"（最後まで再生）
+               最後まで再生したときは pause と stop が続けて届く（Gradio 4.44 の挙動）。
+               聴いた長さは play から次の pause までで測る。
+        どの提示の音かを後で照合できるよう、ファイルと提示の番号（左は gacha_round、
+        右は generation、T は round）を残す。
+        """
+        entry: Dict = {"timestamp": datetime.now().isoformat(), "action": "play",
+                       "event": event, "side": side, "phase": self.phase}
+        if side == "history":
+            item = self.itf.history_item(choice)
+            if item is None:
+                return
+            entry.update(history_no=item.get("no"), audio_path=item.get("path"),
+                         source=item.get("source"))
+        else:
+            paths = {"left": self.left_paths, "right": self.right_paths,
+                     "text": self.text_paths}.get(side, [])
+            if index is None or not (0 <= index < len(paths)):
+                return
+            entry.update(index=index, audio_path=paths[index])
+            if side == "left":
+                entry["gacha_round"] = getattr(self.itf, "_gacha_round", None)
+            elif side == "right":
+                pop = getattr(getattr(self.itf, "iec_system", None), "population", None)
+                entry["generation"] = getattr(pop, "generation_number", None)
+            else:
+                entry["round"] = getattr(self.itf, "_text_baseline_round", None)
+        self.itf._log(entry)   # 条件・参加者 ID は保存時に付く
+
+    def decide(self, choice: Optional[str], text_mode: bool) -> str:
+        item = self.itf.history_item(choice)
+        if item is None:
+            return MSG["decide_need"]
+        size = len(getattr(self.itf, "selection_history", []) or [])
+        if text_mode:
+            self.itf.finalize_text_baseline(item, size)
+        else:
+            self.itf.finalize_iec(item, size)
+        label = self.history_label(item).split(" ", 1)[-1]
+        return MSG["decided"].format(label=label)
+
+
+# ======================================================================
+# 見た目
+# ======================================================================
+STUDY_CSS = """
+:root, .gradio-container {
+    --study-accent: #2f6db5;
+    font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP",
+                 "Yu Gothic", "Meiryo", sans-serif !important;
+}
+.gradio-container { max-width: 1280px !important; margin: 0 auto !important; }
+footer { display: none !important; }
+.study-head h2 { margin: 0 0 2px 0 !important; font-size: 20px !important; }
+.study-intro { color: var(--body-text-color-subdued); font-size: 14px; }
+.task-banner {
+    border-left: 5px solid var(--study-accent); border-radius: 4px;
+    padding: 6px 14px !important; margin: 6px 0 !important;
+    background: var(--background-fill-secondary);
+}
+.task-banner h3 { margin: 0 !important; font-size: 20px !important; }
+.panel {
+    border: 1px solid var(--border-color-primary) !important;
+    border-radius: 8px !important; padding: 10px !important;
+}
+.panel-title h3 { margin: 0 0 4px 0 !important; font-size: 16px !important; }
+.panel-help { font-size: 13px; color: var(--body-text-color-subdued); margin-bottom: 6px; }
+.grid2, .grid3 { display: grid !important; gap: 8px !important; }
+.grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+.grid3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+@media (max-width: 760px) { .grid3 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } }
+.cell {
+    border: 1px solid var(--border-color-primary) !important;
+    border-radius: 6px !important; padding: 4px !important; min-width: 0 !important;
+}
+.cell-no p { margin: 0 0 0 4px !important; font-size: 13px; font-weight: 600; }
+.cell button { min-height: 30px !important; font-size: 13px !important; }
+.status-line {
+    border-radius: 6px; padding: 8px 12px !important; margin: 6px 0 !important;
+    background: var(--background-fill-secondary); font-size: 14px;
+}
+.status-line p { margin: 0 !important; }
+.history-list { max-height: 360px; overflow-y: auto !important; }
+.confirm-box {
+    border: 2px solid #c0392b !important; border-radius: 6px !important;
+    padding: 8px 10px !important; margin: 6px 0 !important;
+}
+.confirm-text p { margin: 0 0 6px 0 !important; font-size: 14px; font-weight: 600; }
+.translation p { font-size: 13px; margin: 0 !important; }
+"""
+
+STUDY_THEME = gr.themes.Base(
+    primary_hue=gr.themes.colors.blue,
+    neutral_hue=gr.themes.colors.gray,
+    radius_size=gr.themes.sizes.radius_sm,
+)
+
+
+def _audio() -> gr.Audio:
+    return gr.Audio(
+        type="filepath", show_label=False, interactive=False,
+        show_download_button=False, show_share_button=False,
+        waveform_options=gr.WaveformOptions(show_recording_waveform=False),
+    )
+
+
+def _header(method_label: Optional[str], task_keyword: Optional[str], intro: str) -> None:
+    gr.Markdown(f"## {method_label or '音をさがす'}", elem_classes=["study-head"])
+    if task_keyword:
+        gr.Markdown(f"### お題：「{task_keyword}」", elem_classes=["task-banner"])
+    gr.Markdown(intro, elem_classes=["study-intro"])
+
+
+def _history_area():
+    gr.Markdown("### 残した音", elem_classes=["panel-title"])
+    with gr.Row():
+        radio = gr.Radio(choices=[], label="新しい順", elem_classes=["history-list"], scale=1)
+        with gr.Column(scale=1):
+            preview = gr.Audio(label="試聴", type="filepath", interactive=False,
+                               show_download_button=False, show_share_button=False)
+            decide_btn = gr.Button("これに決める", variant="primary")
+    return radio, preview, decide_btn
+
+
+def _status(text: str):
+    return gr.update(value=text)
+
+
+PLAY_EVENTS = ("play", "pause", "stop")
+
+
+def _wire_play(ctrl: StudyController, audio: gr.Audio, side: str, index: Optional[int] = None,
+               choice_input=None) -> None:
+    """再生・一時停止・最後まで再生をログに残す。画面は変えない。
+
+    queue=False：生成中でも待たされずにその場で記録する（生成の列に並ばない）。
+    """
+    for ev in PLAY_EVENTS:
+        if choice_input is None:
+            fn = (lambda e=ev: ctrl.log_play(side, index, e))
+            inputs = []
+        else:
+            fn = (lambda c, e=ev: ctrl.log_play(side, None, e, choice=c))
+            inputs = [choice_input]
+        getattr(audio, ev)(fn, inputs=inputs, outputs=None, queue=False,
+                           show_progress="hidden")
+
+
+# ======================================================================
+# P・N（左右2段の画面）
+# ======================================================================
+def build_two_axis_blocks(ctrl: StudyController, population_size: int,
+                          method_label: Optional[str], task_keyword: Optional[str]) -> gr.Blocks:
+    K, POP = ctrl.n_candidates, population_size
+
+    with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
+                   js=EXCLUSIVE_AUDIO_JS) as demo:
+        _header(method_label, task_keyword, MSG["two_axis_intro"])
+        status = gr.Markdown(MSG["left_ready"], elem_classes=["status-line"])
+        left_sel = gr.State(-1)
+        right_sel = gr.State([])
+
+        with gr.Row(equal_height=False):
+            with gr.Column(scale=1, elem_classes=["panel"]):
+                gr.Markdown("### ① 出発点を選ぶ", elem_classes=["panel-title"])
+                gr.Markdown(MSG["left_help"], elem_classes=["panel-help"])
+                gen_btn = gr.Button("候補を出す", variant="primary")
+                # 右へ進んだ後に押したときだけ出す確認（うっかり押して探索を失わないように）
+                with gr.Group(visible=False, elem_classes=["confirm-box"]) as confirm_box:
+                    gr.Markdown("最初からやり直しますか？　右で続けている探索はここで終わります"
+                                "（残した音は消えません）。", elem_classes=["confirm-text"])
+                    with gr.Row():
+                        yes_btn = gr.Button("やり直す", variant="stop", size="sm")
+                        no_btn = gr.Button("やめる", variant="primary", size="sm")
+                l_cells, l_audios, l_btns, l_stars = [], [], [], []
+                with gr.Column(elem_classes=["grid2"]):
+                    for i in range(K):
+                        with gr.Group(elem_classes=["cell"], visible=False) as cell:
+                            gr.Markdown(f"{i + 1}", elem_classes=["cell-no"])
+                            a = _audio()
+                            with gr.Row():
+                                b = gr.Button("選ぶ", size="sm", scale=2)
+                                s = gr.Button("★ 残す", size="sm", scale=1)
+                        l_cells.append(cell); l_audios.append(a); l_btns.append(b); l_stars.append(s)
+                start_btn = gr.Button("この音で右へ →", variant="primary")
+
+            with gr.Column(scale=1, elem_classes=["panel"]):
+                gr.Markdown("### ② 選んで次へ", elem_classes=["panel-title"])
+                gr.Markdown("気に入った音を選んで（いくつでも）「次の候補を出す」。"
+                            "左からやり直したいときは、音を1つ選んで「← 左に戻る」。",
+                            elem_classes=["panel-help"])
+                r_cells, r_audios, r_btns, r_stars = [], [], [], []
+                with gr.Column(elem_classes=["grid2"]):
+                    for i in range(POP):
+                        with gr.Group(elem_classes=["cell"], visible=False) as cell:
+                            gr.Markdown(f"{i + 1}", elem_classes=["cell-no"])
+                            a = _audio()
+                            with gr.Row():
+                                b = gr.Button("選ぶ", size="sm", scale=2)
+                                s = gr.Button("★ 残す", size="sm", scale=1)
+                        r_cells.append(cell); r_audios.append(a); r_btns.append(b); r_stars.append(s)
+                with gr.Row():
+                    next_btn = gr.Button("次の候補を出す", variant="primary", scale=2)
+                    back_btn = gr.Button("← 左に戻る", scale=1)
+
+        history_radio, preview, decide_btn = _history_area()
+
+        # ---------- 描画 ----------
+        def _grid(paths, n, label_sel=None):
+            cells, audios, btns = [], [], []
+            for j in range(n):
+                show = j < len(paths)
+                cells.append(gr.update(visible=show))
+                audios.append(gr.update(value=paths[j] if show else None))
+                btns.append(gr.update(value="選ぶ", variant="secondary"))
+            return cells, audios, btns
+
+        ALL = (l_cells + l_audios + l_btns + r_cells + r_audios + r_btns
+               + [left_sel, right_sel, status, history_radio, confirm_box])
+
+        def render(msg, ask=False):
+            lc, la, lb = _grid(ctrl.left_paths, K)
+            rc, ra, rb = _grid(ctrl.right_paths, POP)
+            return (lc + la + lb + rc + ra + rb
+                    + [-1, [], _status(msg), gr.update(choices=ctrl.history_choices()),
+                       gr.update(visible=ask)])
+
+        def keep(msg, ask=False):
+            """入力が足りないとき：候補と選択はそのまま、文だけ出す（確認は閉じる）。"""
+            n = len(ALL) - 3
+            return [gr.update()] * n + [_status(msg), gr.update(), gr.update(visible=ask)]
+
+        def act(fn, needs_change):
+            def _run(*args):
+                before = (ctrl.phase, tuple(ctrl.left_paths), tuple(ctrl.right_paths))
+                msg = fn(*args)
+                after = (ctrl.phase, tuple(ctrl.left_paths), tuple(ctrl.right_paths))
+                if needs_change and before == after:
+                    return keep(msg)
+                return render(msg)
+            return _run
+
+        def on_gen():
+            if ctrl.needs_restart_confirm():
+                ctrl.log_restart_confirm("shown")
+                return keep(MSG["restart_ask"], ask=True)
+            return render(ctrl.generate_left())
+
+        def on_yes():
+            if not ctrl.needs_restart_confirm():      # 二度押しなど：確認を閉じるだけ
+                return keep(MSG["left_shown"].format(n=len(ctrl.left_paths)))
+            ctrl.log_restart_confirm("yes")
+            return render(ctrl.generate_left())
+
+        def on_no():
+            ctrl.log_restart_confirm("no")
+            return keep(MSG["restart_cancel"])
+
+        gen_btn.click(on_gen, inputs=[], outputs=ALL)
+        yes_btn.click(on_yes, inputs=[], outputs=ALL)
+        no_btn.click(on_no, inputs=[], outputs=ALL)
+        start_btn.click(act(lambda s: ctrl.start_right(s if s is not None and s >= 0 else None), True),
+                        inputs=[left_sel], outputs=ALL)
+        next_btn.click(act(lambda s: ctrl.next_right(s or []), True), inputs=[right_sel], outputs=ALL)
+        back_btn.click(act(lambda s: ctrl.back_left(s or []), True), inputs=[right_sel], outputs=ALL)
+
+        # ---------- 選ぶ（左は1つ、右はいくつでも） ----------
+        def pick_left(idx):
+            def _fn():
+                return [gr.update(value="✓ 選んだ" if j == idx else "選ぶ",
+                                  variant="primary" if j == idx else "secondary")
+                        for j in range(K)] + [idx]
+            return _fn
+
+        def toggle_right(idx):
+            def _fn(sel):
+                s = set(sel or [])
+                s.symmetric_difference_update({idx})
+                return [gr.update(value="✓ 選んだ" if j in s else "選ぶ",
+                                  variant="primary" if j in s else "secondary")
+                        for j in range(POP)] + [sorted(s)]
+            return _fn
+
+        for i, b in enumerate(l_btns):
+            b.click(pick_left(i), inputs=[], outputs=l_btns + [left_sel])
+        for i, b in enumerate(r_btns):
+            b.click(toggle_right(i), inputs=[right_sel], outputs=r_btns + [right_sel])
+
+        # ---------- 残す・決める ----------
+        def star(side, i):
+            def _fn():
+                msg = ctrl.star(side, i)
+                return _status(msg), gr.update(choices=ctrl.history_choices())
+            return _fn
+
+        for i, s in enumerate(l_stars):
+            s.click(star("left", i), inputs=[], outputs=[status, history_radio])
+        for i, s in enumerate(r_stars):
+            s.click(star("right", i), inputs=[], outputs=[status, history_radio])
+        history_radio.change(lambda c: gr.update(value=ctrl.history_path(c)),
+                             inputs=[history_radio], outputs=[preview])
+        decide_btn.click(lambda c: _status(ctrl.decide(c, text_mode=False)),
+                         inputs=[history_radio], outputs=[status])
+
+        # ---------- 再生の記録 ----------
+        for i, a in enumerate(l_audios):
+            _wire_play(ctrl, a, "left", i)
+        for i, a in enumerate(r_audios):
+            _wire_play(ctrl, a, "right", i)
+        _wire_play(ctrl, preview, "history", choice_input=history_radio)
+    return demo
+
+
+# ======================================================================
+# T（書いて生成する画面）
+# ======================================================================
+def build_text_blocks(ctrl: StudyController, population_size: int,
+                      method_label: Optional[str], task_keyword: Optional[str]) -> gr.Blocks:
+    POP = population_size
+    with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
+                   js=EXCLUSIVE_AUDIO_JS) as demo:
+        _header(method_label, task_keyword, MSG["text_intro"].format(n=POP))
+        status = gr.Markdown(MSG["text_ready"], elem_classes=["status-line"])
+
+        with gr.Column(elem_classes=["panel"]):
+            with gr.Row():
+                prompt_box = gr.Textbox(
+                    label="欲しい音（日本語で書けます）", value="", scale=4,
+                    placeholder="例：あたたかくて、やわらかいピアノ")
+                gen_btn = gr.Button("生成", variant="primary", scale=1)
+            translation = gr.Markdown("", elem_classes=["translation"])
+            cells, audios, stars = [], [], []
+            with gr.Column(elem_classes=["grid3"]):
+                for i in range(POP):
+                    with gr.Group(elem_classes=["cell"], visible=False) as cell:
+                        gr.Markdown(f"{i + 1}", elem_classes=["cell-no"])
+                        a = _audio()
+                        s = gr.Button("★ 残す", size="sm")
+                    cells.append(cell); audios.append(a); stars.append(s)
+
+        history_radio, preview, decide_btn = _history_area()
+
+        OUT = cells + audios + [status, translation]
+
+        def do_gen(prompt):
+            before = tuple(ctrl.text_paths)
+            msg = ctrl.generate_text(prompt)
+            if tuple(ctrl.text_paths) == before:
+                return [gr.update()] * (2 * POP) + [_status(msg), gr.update()]
+            cs = [gr.update(visible=j < len(ctrl.text_paths)) for j in range(POP)]
+            au = [gr.update(value=ctrl.text_paths[j] if j < len(ctrl.text_paths) else None)
+                  for j in range(POP)]
+            return cs + au + [_status(msg), gr.update(value=ctrl.translation_note)]
+
+        gen_btn.click(do_gen, inputs=[prompt_box], outputs=OUT)
+        prompt_box.submit(do_gen, inputs=[prompt_box], outputs=OUT)
+
+        def star(i):
+            def _fn():
+                return _status(ctrl.star("text", i)), gr.update(choices=ctrl.history_choices())
+            return _fn
+
+        for i, s in enumerate(stars):
+            s.click(star(i), inputs=[], outputs=[status, history_radio])
+        history_radio.change(lambda c: gr.update(value=ctrl.history_path(c)),
+                             inputs=[history_radio], outputs=[preview])
+        decide_btn.click(lambda c: _status(ctrl.decide(c, text_mode=True)),
+                         inputs=[history_radio], outputs=[status])
+
+        for i, a in enumerate(audios):
+            _wire_play(ctrl, a, "text", i)
+        _wire_play(ctrl, preview, "history", choice_input=history_radio)
+    return demo
+
+
+# ======================================================================
+# 組み立て・起動
+# ======================================================================
+def create_study_interface(
+    mode: str,
+    population_size: int = 6,
+    n_candidates: Optional[int] = None,
+    method_label: Optional[str] = None,
+    task_keyword: Optional[str] = None,
+    interface: Optional[IECInterface] = None,
+    **interface_kwargs,
+) -> Tuple[gr.Blocks, StudyController]:
+    """実験用の画面を作る。
+
+    mode: "two_axis"（P・N。N は selection_feedback=False で起動する）/ "text_baseline"（T）
+    n_candidates: 左（出発点を選ぶ）の候補数。既定は population_size。
+    interface: テスト用。渡さなければ interface_kwargs から IECInterface を作る。
+    """
+    if mode not in ("two_axis", "text_baseline"):
+        raise ValueError(f"実験用の画面は two_axis / text_baseline のみ: {mode}")
+    if interface is None:
+        if mode == "text_baseline":
+            # 手打ち条件は意味方向プールと第2段階の設定を使わない（デモ画面と同じ）
+            for k in ("injection_band", "prompt_pool", "pool_embeddings", "pool_embeddings_path",
+                      "cond_crossover", "extrap_alpha_range", "anchor_floor", "anchor_follow",
+                      "selection_feedback"):
+                interface_kwargs.pop(k, None)
+        interface = IECInterface(population_size=population_size, task_keyword=task_keyword,
+                                 show_directions=False, **interface_kwargs)
+        interface.iec_system.ga_mode = "conditioning"
+    ctrl = StudyController(interface, n_candidates or population_size)
+    build = build_text_blocks if mode == "text_baseline" else build_two_axis_blocks
+    demo = build(ctrl, population_size, method_label, task_keyword)
+    return demo, ctrl
+
+
+def launch_study_interface(mode: str, server_port: int = 8080, share: bool = False, **kwargs):
+    demo, _ = create_study_interface(mode, **kwargs)
+    demo.launch(share=share, server_port=server_port, server_name="0.0.0.0", show_api=False)

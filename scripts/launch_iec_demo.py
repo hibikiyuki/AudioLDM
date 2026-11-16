@@ -128,7 +128,21 @@ def main():
                              "未指定ならプール全体から引く")
     parser.add_argument("--output_dir", type=str, default="./output/iec_gradio",
                         help="セッション保存先のルート (ユーザスタディ時は ./output/iec_user_study 推奨)")
+    parser.add_argument("--ui", type=str, default="auto", choices=["auto", "study", "demo"],
+                        help="画面の種類 (既定: auto)。\n"
+                             "study: 実験用（audioldm/study_ui.py）。設定の部品・専門用語を出さず、\n"
+                             "       P・N・T を同じ見た目にする\n"
+                             "demo:  オープンキャンパス用のデモ画面（iec_demo_gradio.py）\n"
+                             "auto:  --condition を指定したら study、しなければ demo")
+    parser.add_argument("--n_candidates", type=int, default=None,
+                        help="実験用画面の左（出発点を選ぶ）の候補数。既定は --population_size。\n"
+                             "参加者は変えられない（2026-11-15 のシミュレーションで 6 を採用）")
     args = parser.parse_args()
+    ui = args.ui if args.ui != "auto" else ("study" if args.condition else "demo")
+    if ui == "study" and args.mode == "single_axis":
+        parser.error("実験用画面は two_axis / text_baseline のみ")
+    if ui == "study" and (args.show_directions or args.show_variation):
+        parser.error("実験用画面では --show_directions / --show_variation は使えない（--ui demo で使う）")
 
     injection_band = None
     if args.injection_band:
@@ -156,6 +170,40 @@ def main():
         # 実際に動いているモデル名と照合できないため（launcher は実モデルを知らない）。
 
     try:
+        if ui == "study":
+            from audioldm.study_ui import launch_study_interface
+            print(f"画面: 実験用（{args.mode}、左の候補数 {args.n_candidates or args.population_size}）")
+            launch_study_interface(
+                mode=args.mode,
+                server_port=args.port,
+                share=args.share,
+                population_size=args.population_size,
+                n_candidates=args.n_candidates,
+                method_label=args.method_label,
+                task_keyword=args.task_keyword,
+                model_name=args.model_name,
+                duration=args.duration,
+                backend=args.backend,
+                ddim_steps=args.ddim_steps,
+                guidance_scale=args.guidance_scale,
+                present_seconds=args.present_seconds,
+                cond_crossover=args.cond_crossover,
+                extrap_alpha_range=extrap_alpha_range,
+                anchor_floor=anchor_floor,
+                anchor_follow=args.anchor_follow,
+                selection_feedback=not args.no_feedback,
+                condition=args.condition,
+                participant_id=args.participant_id,
+                target_prompt_id=args.target_prompt_id,
+                order=args.order,
+                output_dir=args.output_dir,
+                injection_band=injection_band,
+                prompt_pool=semantic_pool,
+                pool_embeddings_path=args.semantic_pool,
+                translate_backend=args.translate_backend,
+                translate_url=args.gas_translate_url,
+            )
+            return
         launch_demo_interface(
             model_name=args.model_name,
             population_size=args.population_size,

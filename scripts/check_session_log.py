@@ -9,6 +9,7 @@
   - 3つの保存ファイルがあり、JSON として読めるか（自動保存）
   - 生成条件（session_meta.json）
   - 進化ログ: 外挿が使われたか・提示/選択した個体の出自・多様性
+  - ガチャへの持ち帰り: c* が置き換わったか（選択非反映条件では置き換わってはいけない）
   - 選んだ音の履歴: 番号が連番か・選択の回数と履歴の増え方が合うか
   - 最終音声: 確定されたか・その音が履歴にあるか・音声ファイルがあるか・出自
 """
@@ -151,6 +152,34 @@ def main() -> int:
                   f"選択 {picked_inj}/{picked} ({picked_inj / picked:.0%})"
                   "  ※ 1セッションでは判断しない。分析は被験者をまとめて行う")
 
+    # ── 3b. ガチャへの持ち帰り ─────────────────────────────────────
+    # 持ち帰った音で c* が置き換わると、その音のまわりから次の候補が作られる＝選択の反映。
+    # 選択非反映条件（N）では置き換えてはいけない（2026-11-13 より前の版は置き換えていた）
+    rets = [e for e in log if e.get("action") == "return_to_gacha"]
+    if rets:
+        print(f"\n[3b] ガチャへの持ち帰り（{len(rets)}回）")
+        for e in rets:
+            origin = (e.get("source_provenance") or {}).get("origin")
+            changed = e.get("c_star_changed")
+            print(f"     ラウンド{e.get('gacha_round')}: 持ち帰った音 "
+                  f"{ORIGIN_SHORT.get(origin, origin) if origin else '?'} → c* の置き換え "
+                  f"{'あり' if changed else 'なし' if changed is False else '不明（旧版のログ）'}")
+        if meta.get("selection_feedback") is False:
+            if any(e.get("c_star_changed") for e in rets):
+                say(NG, "選択非反映の指定なのに、持ち帰りで c* が置き換わった")
+            elif any("c_star_changed" not in e for e in rets):
+                say(NG, "旧版のログ：この版の N は持ち帰りで c* が置き換わる（2026-11-13 に修正）。"
+                        "N のデータとしては使えない")
+            else:
+                say(OK, "選択非反映: 持ち帰っても c* は出発点のまま")
+        else:
+            if all("c_star_changed" in e for e in rets):
+                n = sum(bool(e["c_star_changed"]) for e in rets)
+                print(f"     持ち帰りで c* が置き換わった回数: {n}")
+            else:
+                print("     持ち帰りで c* が置き換わった回数: 不明（旧版のログ。"
+                      "summarize_study_logs.py が履歴から復元する）")
+
     # ── 4. 選んだ音の履歴 ──────────────────────────────────────────
     adds = [e for e in log if e.get("action") == "history_add"]
     print(f"\n[4] 選んだ音の履歴（{len(adds)}件）")
@@ -194,7 +223,8 @@ def main() -> int:
             print(f"     出自: {prov.get('origin')} / 生まれた世代 {prov.get('born_generation')} / "
                   f"選択の履歴 {'あり' if prov.get('carries_selection') else 'なし'}"
                   f"（ガチャ往復 {prov.get('anchor_returns', 0)} 回・"
-                  f"錨の追随 {prov.get('anchor_follows', 0)} 回）")
+                  f"錨の追随 {prov.get('anchor_follows', 0)} 回・"
+                  f"持ち帰りによる c* の置き換え {prov.get('anchor_replaced', '不明')} 回）")
         labels = {e.get("label") for e in adds}
         say(OK if f.get("label") in labels else NG,
             "確定した音は履歴にある" if f.get("label") in labels else "確定した音が履歴にありません")

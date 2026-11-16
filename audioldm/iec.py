@@ -952,8 +952,12 @@ def crossover_conditioning_extrapolate(
 # 進化した個体をガチャに持ち帰ると、その embedding が新しい c* になる。
 # c* を選択に追随させる設定（anchor_follow > 0）では、錨が選択で動くので、
 # 以後の注入・出発点も選択の履歴を受け継ぐ（anchor_follows に追随の回数）。
-# anchor_evolved はこれを記録し、carries_selection は
-# 「その個体の c が、交叉・変異を経た embedding に由来するか」を表す。
+# anchor_evolved はこれを記録する。
+# さらに、注入個体を持ち帰っても c* はその音に置き換わる（anchor_replaced に回数）。
+# 進化を経ていなくても、利用者が選んだ音が次の候補の中心になるので、これも選択の反映である。
+# carries_selection は「その個体の c が、利用者の選択を一度でも経た c* や embedding に
+# 由来するか」を表す（交叉・変異・追随・持ち帰りのいずれか）。
+# 選択非反映条件（N）では持ち帰っても c* を置き換えないので、常に False になる。
 EVOLVED_OPERATIONS = frozenset({
     "crossover_conditioning_extrapolate", "extrapolate_then_mutate",
     "crossover_conditioning_slerp", "crossover_then_mutate",
@@ -990,7 +994,10 @@ def genotype_provenance(genotype) -> Dict:
         "anchor_evolved": anchor_evolved,
         "anchor_returns": meta.get("anchor_returns", 0),
         "anchor_follows": meta.get("anchor_follows", 0),
-        "carries_selection": origin == "evolved" or anchor_evolved,
+        # 持ち帰りで c* が利用者の選んだ音に置き換わった回数（出発点そのものの持ち帰りは数えない）
+        "anchor_replaced": meta.get("anchor_replaced", 0),
+        "carries_selection": (origin == "evolved" or anchor_evolved
+                              or bool(meta.get("anchor_replaced", 0))),
     }
 
 

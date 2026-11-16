@@ -1,0 +1,293 @@
+"""実験用画面（audioldm/study_ui.py）の検証（モデル不要）。
+
+確かめること:
+  [1] 参加者が設定を変えられる部品・実験に関係ない部品が画面にない
+      （スライダー・折りたたみ・プルダウン・seed 欄・長尺生成・ダウンロードボタンなど）
+  [2] 画面の文言に専門用語・手法名が出ない
+  [3] P と N で、同じ操作をしたときの表示（状況欄・残した音の一覧）が完全に同じ
+  [4] P と N の違いはログにだけ残る（持ち帰りで c* を変えたか、第2段階の設定）
+  [5] 左右の切り替え：左を出し直す／左へ戻ると、右の候補は片づく
+  [6] T：生成・残す・決める がログに残る
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import gradio as gr
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent))
+
+from audioldm.study_ui import MSG, STUDY_EVOLVE, UI_VERSION, create_study_interface  # noqa: E402
+from test_exp5_interaction_log import make_interface  # noqa: E402
+from test_iec_final_and_autosave import StubSystem  # noqa: E402
+
+FORBIDDEN = ["x_T", "CLAP", "IEC", "embedding", "世代", "ガチャ", "AudioLDM", "MusicLDM",
+             "c*", "進化", "seed", "プロンプト", "個体", "注入", "エリート", "GA", "α"]
+NOT_ALLOWED_TYPES = (gr.Slider, gr.Accordion, gr.Dropdown, gr.Number, gr.Checkbox,
+                     gr.CheckboxGroup, gr.File, gr.JSON, gr.Dataframe)
+
+
+def make(tmp: str, cond: str):
+    itf = make_interface(tmp)
+    itf.iec_system = StubSystem()
+    feedback = cond != "N"
+    itf.selection_feedback = feedback
+    itf.anchor_follow = 0.6 if feedback else 0.0
+    itf.session_meta = {"condition": cond, "selection_feedback": feedback,
+                        "participant_id": "TEST", "population_size": 6}
+    mode = "text_baseline" if cond == "T" else "two_axis"
+    demo, ctrl = create_study_interface(mode, population_size=6, method_label="方法A",
+                                        task_keyword="元気", interface=itf)
+    return demo, ctrl, itf
+
+
+def texts_of(demo: gr.Blocks) -> list:
+    out = [demo.title or ""]
+    for b in demo.blocks.values():
+        for attr in ("label", "value", "placeholder", "info"):
+            v = getattr(b, attr, None)
+            if isinstance(v, str):
+                out.append(v)
+    return out
+
+
+def main() -> int:
+    ok = True
+
+    def check(label: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        print(f"  {'✅' if cond else '❌'} {label}{(' / ' + detail) if detail else ''}")
+        ok = ok and cond
+
+    print("[1][2] 画面の部品と文言")
+    for cond in ("P", "N", "T"):
+        demo, ctrl, _ = make(tempfile.mkdtemp(), cond)
+        blocks = list(demo.blocks.values())
+        bad = sorted({type(b).__name__ for b in blocks if isinstance(b, NOT_ALLOWED_TYPES)})
+        check(f"{cond}: 設定を変える部品がない", not bad, str(bad))
+        textboxes = [b for b in blocks if isinstance(b, gr.Textbox)]
+        check(f"{cond}: 入力欄は T の「欲しい音」だけ",
+              len(textboxes) == (1 if cond == "T" else 0), str([t.label for t in textboxes]))
+        radios = [b for b in blocks if isinstance(b, gr.Radio)]
+        check(f"{cond}: 選択肢の部品は「残した音」だけ", len(radios) == 1, str([r.label for r in radios]))
+        audios = [b for b in blocks if isinstance(b, gr.Audio)]
+        check(f"{cond}: 音声のダウンロード・共有ボタンを出さない",
+              all(a.show_download_button is False and a.show_share_button is False for a in audios))
+        buttons = [b.value for b in blocks if isinstance(b, gr.Button)]
+        check(f"{cond}: 長尺生成・区間・戻る世代などのボタンがない",
+              not any(w in v for v in buttons for w in ("長尺", "区間", "1世代", "保存")), str(set(buttons)))
+        hits = sorted({w for t in texts_of(demo) for w in FORBIDDEN if w in t})
+        check(f"{cond}: 画面の文言に専門用語・手法名がない", not hits, str(hits))
+        cells = [b for b in blocks if isinstance(b, gr.Audio) and b.show_label is False]
+        expect = 12 if cond != "T" else 6
+        check(f"{cond}: 候補の枠は {expect} 個（左6・右6／T 6）", len(cells) == expect, str(len(cells)))
+    hits = sorted({w for m in MSG.values() for w in FORBIDDEN if w in m})
+    check("状況欄の文に専門用語がない", not hits, str(hits))
+
+    print("\n[3] P と N で表示が同じ")
+    runs = {}
+    for cond in ("P", "N"):
+        tmp = tempfile.mkdtemp()
+        _, c, itf = make(tmp, cond)
+        st = []
+        st.append(c.next_right([0]))            # 右がまだない
+        st.append(c.generate_left())
+        st.append(c.start_right(None))          # 左で選んでいない
+        st.append(c.start_right(2))
+        st.append(c.next_right([]))             # 右で選んでいない
+        st.append(c.next_right([1, 3]))
+        st.append(c.back_left([0, 1]))          # 2つ選んで戻ろうとした
+        # 持ち帰る音が既に残した音と同じか（P のエリートは前の回の音そのもの）
+        keys = [h["key"] for h in itf.selection_history]
+        dup = itf._sound_key(itf.current_results[4][0]) in keys
+        st.append(c.back_left([4]))
+        right_after_back = list(c.right_paths)
+        st.append(c.star("right", 0))           # 右は片づいている
+        st.append(c.star("left", 5))
+        st.append(c.start_right(0))
+        st.append(c.next_right([2]))
+        # ★ を付ける右の枠。P ではエリート（既に残した音そのもの）が右のどこかに入るので、
+        # それに当たると「もう残してあります」になる（出てくる音の違いで、画面の違いではない）。
+        # P で重複しない枠を選び、N でも同じ枠に付ける
+        if cond == "P":
+            keys = [h["key"] for h in itf.selection_history]
+            star_j = next(j for j in range(5, -1, -1)
+                          if itf._sound_key(itf.current_results[j][0]) not in keys)
+        st.append(c.star("right", star_j))
+        st.append(c.star("right", star_j))      # 同じ音をもう一度
+        st.append(c.generate_left())            # 出し直し
+        st.append(c.start_right(1))
+        st.append(c.decide(None, text_mode=False))
+        choices = c.history_choices()
+        st.append(c.decide(choices[-1], text_mode=False))
+        runs[cond] = dict(status=st, history=choices, tmp=tmp, itf=itf, dup=dup,
+                          right_after_back=right_after_back)
+    p, n = runs["P"], runs["N"]
+    diff = [(i, a, b) for i, (a, b) in enumerate(zip(p["status"], n["status"])) if a != b]
+    check("状況欄の文が全操作で同じ", not diff and len(p["status"]) == len(n["status"]), str(diff[:2]))
+    # 一覧は同じ音を重ねない。P で持ち帰った音がエリート（既に残した音と同じ）だった
+    # ときだけ、N より1件少なくなる。これは出てくる音の違いで、画面の違いではない
+    strip = lambda hs: [h.split(" ", 1)[1] for h in hs]  # noqa: E731
+    extra = len(n["history"]) - len(p["history"])
+    expect_extra = int(p["dup"]) - int(n["dup"])
+    check("残した音の一覧は、同じ音を重ねない分を除いて同じ",
+          extra == expect_extra and set(strip(p["history"])) <= set(strip(n["history"])),
+          f"P 重複={p['dup']} N 重複={n['dup']} / {p['history']} / {n['history']}")
+    check("一覧の表示名に専門用語がない",
+          not any(w in h for h in p["history"] for w in FORBIDDEN), str(p["history"][:3]))
+    print("     状況欄の文（P と N 共通）:")
+    for s in p["status"]:
+        print("       ・" + s)
+    print("     残した音:", " / ".join(p["history"]))
+
+    print("\n[4] 違いはログにだけ残る")
+    logs = {k: json.load(open(os.path.join(v["tmp"], "interaction_log.json"), encoding="utf-8"))
+            for k, v in runs.items()}
+    rp = [e for e in logs["P"] if e["action"] == "return_to_gacha"]
+    rn = [e for e in logs["N"] if e["action"] == "return_to_gacha"]
+    check("P：持ち帰りで c* を置き換える", rp and rp[0].get("anchor_kept") is False)
+    check("N：持ち帰っても c* はそのまま",
+          rn and rn[0].get("anchor_kept") is True and rn[0].get("c_star_changed") is False)
+    ep = [e for e in logs["P"] if e["action"] == "evolve"]
+    en = [e for e in logs["N"] if e["action"] == "evolve"]
+    check("P：第2段階は固定の設定（エリート1・注入2・p_mut 0.7・μ 0.15〜0.35）",
+          all(e["elite_count"] == STUDY_EVOLVE["elite"] and e["random_sample_count"] == STUDY_EVOLVE["inject"]
+              and e["p_mut"] == STUDY_EVOLVE["p_mut"] and e["mutation_mu_min"] == STUDY_EVOLVE["mu_min"]
+              and e["mutation_mu_max"] == STUDY_EVOLVE["mu_max"] for e in ep), str(len(ep)))
+    check("N：選択非反映（エリート0・全枠を注入）",
+          all(e["elite_count"] == 0 and e["selection_feedback"] is False for e in en))
+    inits = [e for e in logs["P"] if e["action"] == "initialization"]
+    check("左の候補はいつもプールから（開始方法を選ばせない）",
+          inits and all(e["per_candidate_c"] is True and e["n_candidates"] == 6 for e in inits))
+    meta = json.load(open(os.path.join(p["tmp"], "session_meta.json"), encoding="utf-8"))
+    check("session_meta に画面の版・左の候補数・第2段階の設定",
+          meta.get("ui") == UI_VERSION and meta.get("n_candidates_left") == 6
+          and meta.get("study_evolve") == STUDY_EVOLVE, str({k: meta.get(k) for k in ("ui", "n_candidates_left")}))
+    fin = [e for e in logs["P"] if e["action"] == "iec_final"]
+    check("決めた音が iec_final に残る", len(fin) == 1 and fin[0].get("final_audio_path"))
+
+    print("\n[5] 左右の切り替え")
+    check("左へ戻ると右の候補は片づく", p["right_after_back"] == [])
+    check("右が片づいている間は右の★を受け付けない", p["status"][8] == MSG["star_none"])
+
+    print("\n[6] T")
+    tmp = tempfile.mkdtemp()
+    _, c, itf = make(tmp, "T")
+    st = [c.generate_text("  "), c.generate_text("やさしいピアノ"), c.star("text", 2),
+          c.decide(c.history_choices()[0], text_mode=True)]
+    check("空欄では生成しない", st[0] == MSG["text_need_prompt"])
+    check("生成して6個出る", len(c.text_paths) == 6, st[1])
+    check("残した音に書いた言葉が出る", "やさしいピアノ" in c.history_choices()[0], c.history_choices()[0])
+    log = json.load(open(os.path.join(tmp, "interaction_log.json"), encoding="utf-8"))
+    check("text_baseline_generate と text_baseline_final がログに残る",
+          any(e["action"] == "text_baseline_generate" for e in log)
+          and any(e["action"] == "text_baseline_final" for e in log))
+
+    print("\n[7] 再生の記録")
+    tmp = tempfile.mkdtemp()
+    demo, c, itf = make(tmp, "P")
+    fns = list(demo.fns.values()) if isinstance(demo.fns, dict) else list(demo.fns)
+    wired = [(t[1], f.queue) for f in fns for t in f.targets if t[1] in ("play", "pause", "stop")]
+    # 左6・右6・試聴1 = 13 個の音 × 3 種類
+    check("左右と試聴の全ての音に 再生・一時停止・最後まで の記録がつながる", len(wired) == 13 * 3,
+          str(len(wired)))
+    check("記録は生成の列に並ばない（queue=False）", all(q is False for _, q in wired))
+    c.log_play("left", 0)                      # まだ何も出ていない：記録しない
+    c.generate_left()
+    c.log_play("left", 2); c.log_play("left", 2, "pause"); c.log_play("left", 2)
+    c.log_play("left", 2, "stop")
+    c.start_right(2)
+    c.log_play("right", 4)
+    c.log_play("history", event="play", choice=c.history_choices()[0])
+    log = json.load(open(os.path.join(tmp, "interaction_log.json"), encoding="utf-8"))
+    pl = [e for e in log if e["action"] == "play"]
+    check("出ていない音の再生は記録しない", len(pl) == 6, str(len(pl)))
+    check("左の再生にファイルと何回目の左かが残る",
+          pl[0]["side"] == "left" and pl[0]["audio_path"] == c.left_paths[2]
+          and pl[0]["gacha_round"] == 1 and pl[0]["index"] == 2)
+    check("右の再生に何回目の右かが残る",
+          pl[4]["side"] == "right" and pl[4]["audio_path"] == c.right_paths[4]
+          and pl[4]["generation"] is not None)
+    check("試聴の再生に残した音の番号が残る",
+          pl[5]["side"] == "history" and pl[5]["history_no"] is not None and pl[5]["audio_path"])
+    check("条件・参加者がつく", all(e.get("condition") == "P" for e in pl))
+    meta = json.load(open(os.path.join(tmp, "session_meta.json"), encoding="utf-8"))
+    check("session_meta に play_logged", meta.get("play_logged") is True)
+
+    print("\n[8] 集計：操作の流れと再生")
+    from summarize_study_logs import summarize_session  # noqa: E402
+
+    def scripted(restart_and_decide_late: bool) -> dict:
+        t = tempfile.mkdtemp()
+        _, c, _ = make(t, "P")
+        for _ in range(3):
+            c.generate_left()                  # 右へ進むまでに3回
+        c.log_play("left", 0); c.log_play("left", 1); c.log_play("left", 1); c.log_play("left", 1, "stop")
+        c.start_right(1)
+        c.next_right([0, 2])
+        c.back_left([3])                       # 戻っても系統は切れない
+        c.start_right(0)
+        if restart_and_decide_late:
+            c.generate_left()                  # やり直し
+            c.start_right(5)
+            c.next_right([1])
+            c.star("right", 3)
+            choice = c.history_choices()[0]    # 最後に残した音（やり直した後の系統）
+        else:
+            choice = next(h for h in c.history_choices() if "右 1回目" in h)
+        c.decide(choice, text_mode=False)
+        return summarize_session(Path(t))
+
+    r1 = scripted(False)
+    check("右へ進むまでの「候補を出す」= 3", r1["n_init_before_right"] == 3, str(r1["n_init_before_right"]))
+    check("やり直し = 0・最初の系統のまま", r1["n_restart"] == 0 and r1["final_lineage_init"] == 3
+          and r1["final_from_first_line"] is True,
+          str((r1["n_restart"], r1["final_lineage_init"], r1["final_from_first_line"])))
+    check("再生：3回・2個・最後まで1回", (r1["n_play"], r1["n_played_unique"], r1["n_play_complete"])
+          == (3, 2, 1), str((r1["n_play"], r1["n_played_unique"], r1["n_play_complete"])))
+    check("聴いた割合 = 2 / 提示数", r1["played_ratio"] == round(2 / r1["n_presented"], 3),
+          f"{r1['played_ratio']} / 提示 {r1['n_presented']}")
+    r2 = scripted(True)
+    check("やり直し = 1・最終音は4回目の系統・最初の系統ではない",
+          (r2["n_restart"], r2["final_lineage_init"], r2["final_from_first_line"]) == (1, 4, False),
+          str((r2["n_restart"], r2["final_lineage_init"], r2["final_from_first_line"])))
+
+    print("\n[9] やり直しの確認（右へ進んだ後の「候補を出す」）")
+    tmp = tempfile.mkdtemp()
+    demo, c, itf = make(tmp, "P")
+    labels = {b.value for b in demo.blocks.values() if isinstance(b, gr.Button)}
+    check("確認の「やり直す」「やめる」がある", {"やり直す", "やめる"} <= labels)
+    groups = [b for b in demo.blocks.values()
+              if isinstance(b, gr.Group) and "confirm-box" in (b.elem_classes or [])]
+    check("確認は最初は隠れている", len(groups) == 1 and groups[0].visible is False)
+    seq = [c.needs_restart_confirm()]
+    c.generate_left(); seq.append(c.needs_restart_confirm())       # 左の出し直しは確認しない
+    c.start_right(0); seq.append(c.needs_restart_confirm())
+    c.next_right([1]); c.back_left([2]); seq.append(c.needs_restart_confirm())  # 戻っても続き
+    c.log_restart_confirm("shown"); c.log_restart_confirm("no")
+    c.generate_left(); seq.append(c.needs_restart_confirm())
+    check("確認するのは右へ進んだ後だけ（左に戻っても続き・やり直すと解除）",
+          seq == [False, False, True, True, False], str(seq))
+    log = json.load(open(os.path.join(tmp, "interaction_log.json"), encoding="utf-8"))
+    check("確認の結果がログに残る",
+          [e["answer"] for e in log if e["action"] == "restart_confirm"] == ["shown", "no"])
+    from summarize_study_logs import summarize_session as _sum  # noqa: E402
+    check("集計：やめた回数", _sum(Path(tmp))["n_restart_cancel"] == 1)
+    check("確認の文に専門用語がない",
+          not any(w in m for m in (MSG["restart_ask"], MSG["restart_cancel"], MSG["left_help"])
+                  for w in FORBIDDEN))
+
+    print("\n" + "=" * 56)
+    print("✅ 全て成功" if ok else "❌ 失敗あり")
+    print("=" * 56)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -172,6 +172,8 @@ class IECInterface:
         self._seed_selection_active: bool = False
         # x_TガチャとCLAP-IECの往復ラウンド数（UI表示用、1始まり）
         self._gacha_round: int = 1
+        # 初期化（出発点の候補）を出した回数。2回目以降はガチャの回数にも数える
+        self._init_count: int = 0
         # 選んだ音の履歴（＝最終候補）。左右で選んだ音が自動で入り、★で任意に追加できる
         self.selection_history: List[Dict] = []
 
@@ -335,6 +337,11 @@ class IECInterface:
                     pass
 
             self.iec_system.ga_mode = "conditioning"
+            # 初期化の引き直しもガチャの1回として数える（「ガチャ1回目」が重ならないように）
+            init_count = getattr(self, "_init_count", 0)
+            if init_count > 0:
+                self._gacha_round += 1
+            self._init_count = init_count + 1
             self.seed_selection_results = self.iec_system.initialize_population_seed_selection(
                 prompt="" if per_candidate_c else (effective_prompt or ""),
                 n_candidates=int(n_candidates),
@@ -362,6 +369,9 @@ class IECInterface:
                 "candidate_prompts": cand_prompts if per_candidate_c else None,
                 "n_candidates": int(n_candidates),
                 "x_T_seed": self.iec_system._x_T_seed,
+                "gacha_round": self._gacha_round,
+                # 何回目の初期化か（2以上＝引き直し。選択の履歴は持ち越さない）
+                "init_count": self._init_count,
             })
 
             progress(1.0, desc="完了!")
@@ -509,10 +519,17 @@ class IECInterface:
         self.add_to_history(self.make_iec_final_pick(index), "returned")
 
         try:
+            # 選択非反映条件（N）では、持ち帰った音で c* を置き換えない。置き換えると
+            # 「選んだ音のまわりから次の候補を作る」経路になり、選択が次の生成に返ってしまう。
+            # 画面とメッセージは P と同じにする（違いは参加者に伏せる）
+            keep_anchor = not getattr(self, "selection_feedback", True)
+            returned_prov = (genotype_provenance(self.current_results[index][0])
+                             if index < len(self.current_results) else None)
             self.seed_selection_results = self.iec_system.start_gacha_from_individual(
                 index=index, n_candidates=int(n_candidates),
-                regen_start=float(regen_start) if lock_region else None,
-                regen_end=float(regen_end) if lock_region else None,
+                regen_start=float(regen_start) if lock_region and not keep_anchor else None,
+                regen_end=float(regen_end) if lock_region and not keep_anchor else None,
+                keep_anchor=keep_anchor,
             )
             self._seed_selection_active = True
 
@@ -529,6 +546,12 @@ class IECInterface:
                 "timestamp": datetime.now().isoformat(),
                 "action": "return_to_gacha",
                 "source_index": index,
+                # 持ち帰った音の出自と、それで c* が置き換わったか（N では常に False）
+                "source_provenance": returned_prov,
+                "anchor_kept": keep_anchor,
+                "c_star_changed": bool(getattr(self.iec_system, "_last_return_c_star_changed", False)),
+                "anchor_replaced": getattr(self.iec_system, "_anchor_replaced", 0),
+                "selection_feedback": getattr(self, "selection_feedback", True),
                 "gacha_round": self._gacha_round,
                 "generation": self.iec_system.population.generation_number,
                 "x_T_seed": self.iec_system._x_T_seed,

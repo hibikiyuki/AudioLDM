@@ -1142,6 +1142,7 @@ class AudioLDM_IEC:
             self._anchor_evolved = False
             self._anchor_returns = 0
             self._anchor_follows = 0
+            self._anchor_replaced = 0
 
         if base_embedding is not None:
             # 第1段階（CLAP-IEC からガチャへ復帰）: c* を全候補で共有する
@@ -1221,6 +1222,7 @@ class AudioLDM_IEC:
                     "anchor_evolved": getattr(self, "_anchor_evolved", False),
                     "anchor_returns": getattr(self, "_anchor_returns", 0),
                     "anchor_follows": getattr(self, "_anchor_follows", 0),
+                    "anchor_replaced": getattr(self, "_anchor_replaced", 0),
                     **regen_meta,
                 },
             )
@@ -1264,6 +1266,9 @@ class AudioLDM_IEC:
         # 第1段階（ガチャ復帰）かどうか。世代番号を進めるのはこの場合だけで、
         # 初期化フェーズでは進めない（第0世代から始める）。
         returned_from_iec = base_embedding is not None
+        # 第2段階を一度でも始めた後に初期化を引き直した場合も世代番号を進める。
+        # 進めないと、第2段階の音声ファイルと世代の記録が前のものと重なる
+        advance = returned_from_iec or bool(self.population.current_generation)
 
         if base_embedding is None and self._seed_selection_per_candidate_c:
             # 初期化フェーズ: 勝者自身の c を c* として第2段階へ引き継ぐ
@@ -1277,7 +1282,7 @@ class AudioLDM_IEC:
             x_T_mode="shared",
             prompt_pool=prompt_pool,
             base_embedding=base_embedding,
-            advance_generation=returned_from_iec,
+            advance_generation=advance,
             weighted_b2=weighted_b2,
         )
         for g, _ in results:
@@ -1298,9 +1303,16 @@ class AudioLDM_IEC:
         x_T_seed: Optional[int] = None,
         regen_start: Optional[float] = None,
         regen_end: Optional[float] = None,
+        keep_anchor: bool = False,
     ) -> List[Tuple[ConditioningGenotype, np.ndarray]]:
         """x_TガチャとCLAP-IECの行き来: 現世代の個体のCLAP embeddingを c* として、
         新たな x_T選択フェーズ（initialize_population_seed_selection）を開始する。
+
+        keep_anchor=True（選択非反映条件 N）: 持ち帰った個体を c* にせず、いまの c*
+        （N では初期化で選んだ出発点のまま）で x_T だけを引き直す。区間固定もしない
+        （持ち帰った個体の音を引き継ぐと、それも選択の反映になるため）。
+        False のままだと、持ち帰りが「選んだ音で c* を置き換える」経路になり、
+        N でも選択が次の生成に返ってしまう。
 
         CLAP-IECで収束した個体の意味的方向 (c*) を保ったまま、音響テクスチャ (x_T) を
         選び直すための入口。ユーザーが select_seed_winner() で新たな x_T を選ぶと、
@@ -1321,15 +1333,31 @@ class AudioLDM_IEC:
             raise ValueError(f"無効な個体インデックス: {index}")
 
         individual = self.population.current_generation[index]
-        c_star = individual.embedding.clone()
-
-        # 持ち帰った c* が進化の産物か。以後の第2段階では注入もこの c* を中心に
-        # 引くので、注入個体も「選択の履歴を受け継いでいる」ことになる
-        self._anchor_evolved = (
-            genotype_provenance(individual)["origin"] == "evolved"
-            or bool(individual.metadata.get("anchor_evolved", False))
-        )
+        current = getattr(self, "_conditioning_c_base", None)
         self._anchor_returns = getattr(self, "_anchor_returns", 0) + 1
+
+        if keep_anchor and current is not None:
+            # 選択非反映: c* は動かさない。選択の履歴に関する記録も変えない
+            c_star = current.clone()
+            self._last_return_c_star_changed = False
+            regen_start = regen_end = None
+        else:
+            c_star = individual.embedding.clone()
+            # 持ち帰りで c* が実際に置き換わったか（出発点そのものを持ち帰った場合は不変）
+            changed = current is None or float(F.cosine_similarity(
+                c_star.flatten().float(), current.flatten().float().to(c_star.device),
+                dim=0)) < 0.9999
+            self._last_return_c_star_changed = changed
+            if changed:
+                # 利用者が選んだ音で c* を置き換えた＝選択が次の生成に返った。
+                # 以後の注入・出発点もこの c* を中心に作るので、選択の履歴を受け継ぐ
+                self._anchor_replaced = getattr(self, "_anchor_replaced", 0) + 1
+            # 持ち帰った c* が進化の産物か（従来の記録。置き換えとは別に残す）
+            self._anchor_evolved = (
+                genotype_provenance(individual)["origin"] == "evolved"
+                or bool(individual.metadata.get("anchor_evolved", False))
+                or (not changed and getattr(self, "_anchor_evolved", False))
+            )
 
         inpaint_x0 = None
         if regen_start is not None or regen_end is not None:
@@ -1517,6 +1545,7 @@ class AudioLDM_IEC:
                     "anchor_evolved": getattr(self, "_anchor_evolved", False),
                     "anchor_returns": getattr(self, "_anchor_returns", 0),
                     "anchor_follows": getattr(self, "_anchor_follows", 0),
+                    "anchor_replaced": getattr(self, "_anchor_replaced", 0),
                     "base_prompt": prompt,
                     "rand_prompt": "",
                     "slerp_alpha": 0.0,
@@ -1553,6 +1582,7 @@ class AudioLDM_IEC:
                     "anchor_evolved": getattr(self, "_anchor_evolved", False),
                     "anchor_returns": getattr(self, "_anchor_returns", 0),
                     "anchor_follows": getattr(self, "_anchor_follows", 0),
+                    "anchor_replaced": getattr(self, "_anchor_replaced", 0),
                     "base_prompt": prompt,
                     "rand_prompt": rand_prompt,
                     "slerp_alpha": slerp_alpha,
@@ -2044,6 +2074,7 @@ class AudioLDM_IEC:
                     "anchor_evolved": getattr(self, "_anchor_evolved", False),
                     "anchor_returns": getattr(self, "_anchor_returns", 0),
                     "anchor_follows": getattr(self, "_anchor_follows", 0),
+                    "anchor_replaced": getattr(self, "_anchor_replaced", 0),
                     "base_prompt": prompt,
                     "prompt": prompt,
                     "rand_prompt": rs_prompt,
@@ -2588,7 +2619,21 @@ class AudioLDM_IEC:
         
         saved_paths = []
         gen_num = self.population.generation_number
-        
+
+        # 既存のファイルは上書きしない。ガチャへの復帰・初期化の引き直し・ロールバックで
+        # 同じ世代番号の候補群が再び保存されると、履歴やログが指す前の音が消えてしまう。
+        # 重なるときは候補群ごとプレフィックスに `_v2`, `_v3` … を付ける
+        # （`<prefix>_v2_gen000_ind00.wav`。分析の走査正規表現 `_gen\d+_ind\d+\.wav$` に合う）
+        def _names(pfx: str) -> List[str]:
+            return [os.path.join(output_dir, f"{pfx}_gen{gen_num:03d}_ind{i:02d}{ext}")
+                    for i in range(len(generation_results))
+                    for ext in (".wav", "_present.wav")]
+        k = 1
+        while any(os.path.exists(p) for p in _names(prefix if k == 1 else f"{prefix}_v{k}")):
+            k += 1
+        if k > 1:
+            prefix = f"{prefix}_v{k}"
+
         for i, (_, waveform) in enumerate(generation_results):
             filename = f"{prefix}_gen{gen_num:03d}_ind{i:02d}.wav"
             filepath = os.path.join(output_dir, filename)
