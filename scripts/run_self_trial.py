@@ -15,11 +15,20 @@
   - サーバーが立ち上がってからの経過時間を測る（上限の 1 分前と上限で知らせる。打ち切りはしない）
   - 終了後に check_session_log.py で保存データを点検する
   - 実験者のメモを数問だけ聞き、trial_summary.md にまとめる
+始める前に、GPU が見えるか・モデル・翻訳・ポート・空き容量を点検する（❌ があれば始めない）。
+--practice を付けると、本番の前に練習（文字で書く方法 → 選ぶ方法）をする。練習のログは
+<参加者ID>_practice/ に分けて保存し、本番の集計に混ぜない。
 
 使用例:
   export GAS_TRANSLATE_URL=...   # T 条件の翻訳に必要
   NUMBA_CACHE_DIR=/tmp/numba_cache HF_HOME=/tmp/huggingface_cache \\
     python scripts/run_self_trial.py --order NTP
+
+  # 本番と同じ形（点検 → 事前アンケート → 練習 → 6試行）
+  python scripts/run_self_trial.py --order NTP --participant_id PILOT01 --output_dir ./output/iec_pilot --practice
+
+  # 点検だけ（GPU・モデル・翻訳・ポート・空き容量）
+  python scripts/run_self_trial.py --check
 
   # お題を1つだけ（1人3試行） / アンケートなし / 1方法だけ / 起動コマンドの確認だけ
   python scripts/run_self_trial.py --keywords しっとりする曲
@@ -35,6 +44,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -65,11 +75,11 @@ QUESTIONS = {
 }
 
 
-def build_command(cond: str, keyword: str, label: str, args) -> list[str]:
+def build_command(cond: str, keyword: str, label: str, args, pid: str | None = None) -> list[str]:
     cmd = [sys.executable, str(LAUNCHER), "--backend", "musicldm",
            "--port", str(args.port), "--present_seconds", "5.12",
            "--task_keyword", keyword, "--method_label", label,
-           "--participant_id", args.participant_id, "--condition", cond,
+           "--participant_id", pid or args.participant_id, "--condition", cond,
            "--order", args.order, "--output_dir", args.output_dir]
     if cond in ("P", "N"):
         cmd += ["--mode", "two_axis", "--semantic_pool", CAPTION_POOL,
@@ -160,6 +170,108 @@ def write_summary(path: Path, args, records: list[dict]) -> None:
     path.with_suffix(".json").write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def preflight(args, plan: list[tuple], survey: bool, env: dict) -> bool:
+    """試行の前に、GPU・モデル・翻訳・ポート・空き容量などを確かめる。❌ が1つでもあれば False。"""
+    print("点検")
+    bad = False
+
+    def say(mark: str, msg: str) -> None:
+        nonlocal bad
+        bad |= mark == "❌"
+        print(f"  {mark} {msg}")
+
+    code = ("import torch\n"
+            "if not torch.cuda.is_available(): print('NG'); raise SystemExit\n"
+            "f, t = torch.cuda.mem_get_info(0)\n"
+            "print('OK', torch.cuda.get_device_name(0), round(f / 2**30, 1), round(t / 2**30, 1))")
+    try:
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=180,
+                             env=env).stdout.strip().splitlines()
+        last = out[-1].split() if out else ["NG"]
+    except subprocess.TimeoutExpired:
+        last = ["NG"]
+    if last[0] != "OK":
+        say("❌", "GPU が見えません（torch.cuda.is_available() が False）。コンテナの再起動・GPU の割り当てを確認")
+    else:
+        free, total = float(last[-2]), float(last[-1])
+        name = " ".join(last[1:-2])
+        say("✅" if free >= 10 else "⚠", f"GPU：{name}　空き {free:g} / {total:g} GB"
+            + ("" if free >= 10 else "（ほかのプロセスが GPU を使っていないか確認）"))
+
+    hub = Path(env.get("HF_HOME", "")) / "hub" / "models--ucsd-reach--musicldm"
+    say("✅" if hub.exists() else "⚠", f"MusicLDM のモデル：{hub}"
+        + ("" if hub.exists() else " がありません。初回の起動でダウンロードします（ネット接続が必要、数分）"))
+    say("✅" if (ROOT / CAPTION_POOL).exists() else "❌", f"説明文のプール：{CAPTION_POOL}")
+
+    if any(p[4] == "T" for p in plan):
+        if not args.gas_url:
+            say("❌", "T の翻訳：GAS の URL がありません（export GAS_TRANSLATE_URL=... か --gas_url）")
+        else:
+            sys.path.insert(0, str(ROOT))
+            try:
+                from audioldm.translate import GASTranslator
+                en = GASTranslator(args.gas_url)._call("明るい曲", "ja", "en")
+                say("✅", f"T の翻訳：「明るい曲」→ \"{en}\"")
+            except Exception as e:  # noqa: BLE001
+                say("❌", f"T の翻訳が動きません：{e}")
+
+    say("❌" if port_in_use(args.port) else "✅",
+        f"ポート {args.port}" + ("：使用中。前のサーバーを止めるか --port で変える" if port_in_use(args.port) else "：空き"))
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    free_gb = shutil.disk_usage(out_dir).free / 2 ** 30
+    say("✅" if free_gb >= 5 else "⚠", f"保存先の空き容量：{free_gb:.0f} GB")
+    pdir = out_dir / args.participant_id
+    if any(pdir.glob("*/session_*")):
+        say("⚠", f"参加者ID {args.participant_id} のデータがすでにあります。別の人なら ID を変える")
+    if survey:
+        try:
+            import yaml
+            yaml.safe_load(open(SURVEY.parent / "survey_items.yaml", encoding="utf-8"))
+            say("✅", "アンケートの質問（survey_items.yaml）")
+        except Exception as e:  # noqa: BLE001
+            say("❌", f"アンケートの質問が読めません：{e}")
+    print()
+    return not bad
+
+
+def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, minutes: float,
+              pid: str) -> tuple[float | None, Path | None, int | None]:
+    """画面を起動し、終わったら Enter で止める。戻り値：(探した分, セッション, 点検の終了コード)。"""
+    try:
+        input("準備ができたら Enter で起動（モデルの読み込みに少しかかります）")
+    except EOFError:
+        pass
+    with open(log_path, "w", encoding="utf-8") as log:
+        proc = subprocess.Popen(build_command(cond, kw, label, args, pid), cwd=ROOT, env=env,
+                                stdout=log, stderr=subprocess.STDOUT)
+    try:
+        if not wait_for_port(args.port, proc, args.startup_timeout):
+            print(f"❌ サーバーが立ち上がりませんでした。ログ：{log_path}")
+            return None, None, None
+        print(f"\n▶ 起動しました：http://localhost:{args.port}/ （参加者のタブを再読み込み）")
+        print(f"  お題「{kw}」で探し、「これに決める」で最終音を確定したら、ここで Enter")
+        done = threading.Event()
+        start_timer(done, minutes)
+        t0 = time.time()
+        try:
+            input()
+        except EOFError:
+            pass
+        done.set()
+        elapsed = (time.time() - t0) / 60
+    finally:
+        stop(proc)
+    print(f"■ 終了：探した時間 {elapsed:.1f} 分\n")
+    sdir = latest_session(Path(args.output_dir) / pid / cond)
+    check_exit = None
+    if sdir is not None:
+        check_exit = subprocess.run([sys.executable, str(CHECKER), str(sdir)], cwd=ROOT).returncode
+    else:
+        print("⚠️  セッションのフォルダが見つかりません（何も生成しなかった？）")
+    return elapsed, sdir, check_exit
+
+
 def make_plan(order: str, keywords: list[str], only: str | None) -> list[tuple]:
     """(試行番号, お題番号, お題, 方法名, 条件) の並び。方法名はどのお題でも同じ（方法1＝order[0]）。"""
     plan = []
@@ -218,6 +330,13 @@ def main() -> int:
     ap.add_argument("--anchor_follow", type=float, default=0.6)
     ap.add_argument("--minutes", type=float, default=5.0, help="1 試行の上限（知らせるだけ。打ち切りは実験者）")
     ap.add_argument("--no_survey", action="store_true", help="アンケートを開かない")
+    ap.add_argument("--practice", action="store_true",
+                    help="本番の前に練習をする（文字で書く方法 → 選ぶ方法。参加者ID_practice に保存）")
+    ap.add_argument("--practice_keyword", default="かっこいい曲", help="練習のお題（本番に出ないもの）")
+    ap.add_argument("--practice_minutes", type=float, default=3.0, help="練習 1 回の目安（知らせるだけ）")
+    ap.add_argument("--practice_cond", choices=["P", "N"], default="P",
+                    help="選ぶ方法の練習に使う条件（画面は P・N で同じ）")
+    ap.add_argument("--check", action="store_true", help="点検だけして終わる")
     ap.add_argument("--gas_url", default=os.environ.get("GAS_TRANSLATE_URL"))
     ap.add_argument("--startup_timeout", type=float, default=600.0, help="モデル読み込みの待ち時間（秒）")
     ap.add_argument("--dry_run", action="store_true", help="起動コマンドを表示するだけ")
@@ -241,6 +360,10 @@ def main() -> int:
     for k, b, kw, label, cond in plan:
         print(f"  試行{k}：{label}（{cond} {COND_NAME[cond]}）　お題「{kw}」")
     print(f"  アンケート：{'あり（試行の合間に同じポートで開く）' if survey else 'なし'}")
+
+    if args.practice:
+        print(f"  練習：文字で書く方法（T）→ 選ぶ方法（{args.practice_cond}）　お題「{args.practice_keyword}」"
+              f"　各 {args.practice_minutes:g} 分目安　保存先 {args.participant_id}_practice/")
     print()
 
     if args.dry_run:
@@ -250,17 +373,18 @@ def main() -> int:
             print("[アンケート（例：試行1の後）]\n  " + " ".join(survey_command("trial1", args)) + "\n")
         return 0
 
-    if any(p[4] == "T" for p in plan) and not args.gas_url:
-        print("❌ T 条件の翻訳に GAS の URL が要ります。export GAS_TRANSLATE_URL=... か --gas_url で渡してください。")
-        print("   （品質の低いローカル翻訳には切り替えません。T を飛ばすなら --only P / --only N）")
-        return 1
-    if port_in_use(args.port):
-        print(f"❌ ポート {args.port} が使用中です。前のサーバーを止めるか --port で変えてください。")
-        return 1
-
     env = dict(os.environ)
     env.setdefault("NUMBA_CACHE_DIR", "/tmp/numba_cache")
     env.setdefault("HF_HOME", "/tmp/huggingface_cache")
+
+    check_plan = plan + ([(0, 0, args.practice_keyword, "練習", "T")] if args.practice else [])
+    if not preflight(args, check_plan, survey, env):
+        print("❌ 点検で問題が見つかりました。直してから始めてください。")
+        print("   （T を飛ばすなら --only P / --only N。品質の低いローカル翻訳には切り替えません）")
+        return 1
+    if args.check:
+        print("✅ 点検は通りました（--check のため、ここで終わります）")
+        return 0
 
     summary = Path(args.output_dir) / args.participant_id / "trial_summary.md"
     summary.parent.mkdir(parents=True, exist_ok=True)
@@ -269,44 +393,25 @@ def main() -> int:
     if survey and full:
         run_survey("pre", "事前アンケート", args, env, summary.parent)
 
+    if args.practice:
+        ppid = f"{args.participant_id}_practice"
+        (Path(args.output_dir) / ppid).mkdir(parents=True, exist_ok=True)
+        for cond, what in (("T", "文字で書く方法"), (args.practice_cond, "選ぶ方法")):
+            print("=" * 64)
+            print(f"練習：{what}（{cond}）　お題「{args.practice_keyword}」")
+            print("=" * 64)
+            run_trial(cond, args.practice_keyword, "練習", args, env,
+                      summary.parent / f"server_practice_{cond}.log", args.practice_minutes, ppid)
+
     for idx, (k, b, kw, label, cond) in enumerate(plan):
         print("=" * 64)
         print(f"試行{k}：{label}（{cond}：{COND_NAME[cond]}）　お題「{kw}」　[{idx + 1}/{len(plan)}]")
         print("=" * 64)
-        try:
-            input("準備ができたら Enter で起動（モデルの読み込みに少しかかります）")
-        except EOFError:
-            pass
-        log_path = summary.parent / f"server_trial{k}_{cond}.log"
-        with open(log_path, "w", encoding="utf-8") as log:
-            proc = subprocess.Popen(build_command(cond, kw, label, args), cwd=ROOT, env=env,
-                                    stdout=log, stderr=subprocess.STDOUT)
-        try:
-            if not wait_for_port(args.port, proc, args.startup_timeout):
-                print(f"❌ サーバーが立ち上がりませんでした。ログ：{log_path}")
-                stop(proc)
-                return 1
-            print(f"\n▶ 起動しました：http://localhost:{args.port}/ （参加者のタブを再読み込み）")
-            print(f"  お題「{kw}」で探し、「これに決定」で最終音を確定したら、ここで Enter")
-            done = threading.Event()
-            start_timer(done, args.minutes)
-            t0 = time.time()
-            try:
-                input()
-            except EOFError:
-                pass
-            done.set()
-            elapsed = (time.time() - t0) / 60
-        finally:
-            stop(proc)
-        print(f"■ 終了：探した時間 {elapsed:.1f} 分\n")
-
-        sdir = latest_session(Path(args.output_dir) / args.participant_id / cond)
-        check_exit = None
-        if sdir is not None:
-            check_exit = subprocess.run([sys.executable, str(CHECKER), str(sdir)], cwd=ROOT).returncode
-        else:
-            print("⚠️  セッションのフォルダが見つかりません（何も生成しなかった？）")
+        elapsed, sdir, check_exit = run_trial(cond, kw, label, args, env,
+                                              summary.parent / f"server_trial{k}_{cond}.log", args.minutes,
+                                              args.participant_id)
+        if elapsed is None:
+            return 1
 
         saved = None
         if survey:
