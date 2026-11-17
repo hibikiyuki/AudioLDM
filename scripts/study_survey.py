@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""ユーザスタディのアンケート画面。
+
+実験の流れ（2026-11-17 ゼミで変更）：お題ごとに P・N・T の3方法を行う。
+  お題1（元気の出る曲）：方法1 → 方法2 → 方法3 → 3つの音の聴き比べ
+  お題2（しっとりする曲）：方法1 → 方法2 → 方法3 → 3つの音の聴き比べ
+方法の順番（--order、6通り）は参加者ごとに変え、2つのお題で同じにする。お題1つだけの形（--keywords に1つ）にもできる。
+
+段階：
+  pre        事前アンケート
+  trial<k>   試行 k の直後（k=1..3×お題数）。Q1〜Q5 と、最初の音と最終音の聴き比べ（P・N）
+  block<b>   お題 b の3試行の後。3方法の最終音を、方法を伏せ順番を入れ替えて X・Y・Z として並べる
+  overall    全体
+
+GPU もモデルも使わない。質問の文言は scripts/survey_items.yaml に書く。
+回答は <pid_dir>/survey/<段階>.json に保存し、保存のたびに survey_log.jsonl にも追記する。
+
+使い方（リポジトリ直下で）:
+    # 段階を実験者が切り替える（確認・やり直し用）
+    python scripts/study_survey.py --pid_dir output/iec_self_trial/SELF_xxx --order PNT
+    # 1つの段階だけを出す（run_self_trial.py が試行の合間にこの形で起動する）
+    python scripts/study_survey.py --pid_dir ... --order PNT --stage trial2
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import random
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import gradio as gr
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from summarize_study_logs import CLASS_LABEL, assign_pair, resolve, summarize_session  # noqa: E402
+
+LIKERT = [str(i) for i in range(1, 8)]
+DEFAULT_KEYWORDS = "元気の出る曲,しっとりする曲"
+BLOCK_LABELS = ["X", "Y", "Z"]
+DONE_MSG = "保存しました。実験者に声をかけてください。"
+
+CSS = """
+.gradio-container { max-width: 860px !important; margin: 0 auto !important;
+    font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", "Meiryo", sans-serif !important; }
+footer { display: none !important; }
+.likert .wrap { gap: 6px !important; }
+.likert label { min-width: 52px; justify-content: center; }
+.q-head p { font-weight: 600; margin: 14px 0 0 0 !important; }
+.status-line { font-weight: 600; }
+.staff { border: 1px dashed #b0b0b0 !important; }
+"""
+
+
+# ---------------------------------------------------------------- 実験の段取り
+
+class Plan:
+    """方法の順番とお題から、段階の並びを作る。"""
+
+    def __init__(self, order: str, keywords: list[str]):
+        self.order, self.keywords = order, keywords
+        self.trials = []   # (k, お題番号 b, お題, 方法番号 n, 条件)
+        for b, kw in enumerate(keywords, 1):
+            for i, cond in enumerate(order, 1):
+                self.trials.append((len(self.trials) + 1, b, kw, i, cond))
+        self.stages = ["pre"]
+        for b in range(1, len(keywords) + 1):
+            self.stages += [f"trial{t[0]}" for t in self.trials if t[1] == b] + [f"block{b}"]
+        self.stages.append("overall")
+
+    def trial(self, k: int):
+        return self.trials[k - 1]
+
+    def label(self, stage: str) -> str:
+        if stage == "pre":
+            return "事前アンケート"
+        if stage == "overall":
+            return "全体"
+        if stage.startswith("trial"):
+            k, b, kw, n, _ = self.trial(int(stage[5:]))
+            return f"試行{k}（{kw}・方法{n}）"
+        b = int(stage[5:])
+        return f"聴き比べ（{self.keywords[b - 1]}）"
+
+
+def find_session(pid_dir: Path, cond: str, kw: str) -> Path | None:
+    """その方法・お題で、いちばん新しいセッション。"""
+    d = pid_dir / cond
+    if not d.exists():
+        return None
+    hits = []
+    for s in sorted(d.glob("session_*")):
+        if not (s / "interaction_log.json").exists():
+            continue
+        try:
+            meta = json.load(open(s / "session_meta.json", encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if meta.get("task_keyword") == kw:
+            hits.append(s)
+    return hits[-1] if hits else None
+
+
+def block_assignment(pid_dir: Path, plan: Plan, b: int) -> tuple[dict, list[str]]:
+    """お題 b の3方法の最終音を、方法を伏せて X・Y・Z に割り当てる。
+
+    割り当ては参加者とお題で決まる乱数で決め、survey/block<b>_assignment.json に残す（2回目以降は読むだけ）。
+    戻り値：({X: {condition, audio, session}, ...}, 足りないものの説明)
+    """
+    kw = plan.keywords[b - 1]
+    path = pid_dir / "survey" / f"block{b}_assignment.json"
+    found, missing = {}, []
+    for cond in plan.order:
+        s = find_session(pid_dir, cond, kw)
+        r = summarize_session(s) if s else None
+        if not r or not r.get("final_audio"):
+            missing.append(f"{cond}（{'最終音が未確定' if s else 'セッションなし'}）")
+            continue
+        found[cond] = {"condition": cond, "audio": r["final_audio"], "session": str(s)}
+    if missing:
+        return {}, missing
+    if path.exists():
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if all(saved.get(x, {}).get("audio") == found[saved[x]["condition"]]["audio"] for x in BLOCK_LABELS):
+            return saved, []
+    seed = int(hashlib.sha256(f"{pid_dir.name}|{kw}".encode()).hexdigest(), 16) % (2 ** 32)
+    conds = list(plan.order)
+    random.Random(seed).shuffle(conds)
+    out = {x: found[c] for x, c in zip(BLOCK_LABELS, conds)}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**out, "keyword": kw, "created": datetime.now().isoformat()},
+                               ensure_ascii=False, indent=2), encoding="utf-8")
+    return out, []
+
+
+# ---------------------------------------------------------------- 質問の部品
+
+def fill(text: str, kw: str | None = None, n: int | None = None) -> str:
+    return text.replace("{お題}", kw or "（お題）").replace("{n}", str(n) if n else "")
+
+
+class Section:
+    """YAML の1節から作った部品の並び。"""
+
+    def __init__(self, spec: dict):
+        self.spec = spec
+        self.items = spec["items"]
+        self.comps: list[tuple[dict, list]] = []
+        self.heads: list[tuple[dict, gr.Markdown]] = []   # 順位の質問の見出し（お題を差し込む）
+
+    def build(self):
+        for it in self.items:
+            t = it["type"]
+            if t == "likert":
+                c = [gr.Radio(LIKERT, label=fill(it["text"]), info=f"1＝{it['low']}　……　7＝{it['high']}",
+                              elem_classes=["likert"])]
+            elif t == "choice":
+                c = [gr.Radio(it["options"], label=fill(it["text"]))]
+            elif t == "text":
+                c = [gr.Textbox(label=fill(it["text"]), lines=3)]
+            elif t == "rank":
+                opts = it.get("options", ["方法1", "方法2", "方法3"])
+                ranks = [f"{i}位" for i in range(1, len(opts) + 1)]
+                self.heads.append((it, gr.Markdown(fill(it["text"]), elem_classes=["q-head"])))
+                with gr.Row():
+                    c = [gr.Radio(ranks, label=o) for o in opts]
+            else:
+                raise ValueError(f"未知の type: {t}")
+            self.comps.append((it, c))
+
+    def flat(self) -> list:
+        return [x for _, c in self.comps for x in c]
+
+    def head_comps(self) -> list:
+        return [md for _, md in self.heads]
+
+    def relabel(self, kw: str | None, n: int | None) -> list:
+        """お題を差し込んだ label に更新し、値を空に戻す。出力の並びは flat() + head_comps()。"""
+        out = []
+        for it, c in self.comps:
+            if it["type"] == "rank":
+                out += [gr.update(value=None) for _ in c]
+            else:
+                out.append(gr.update(label=fill(it["text"], kw, n), value=None))
+        return out + [fill(it["text"], kw, n) for it, _ in self.heads]
+
+    def collect(self, values: list) -> tuple[dict, list[str]]:
+        ans, missing, i = {}, [], 0
+        for it, c in self.comps:
+            v = values[i:i + len(c)]
+            i += len(c)
+            if it["type"] == "rank":
+                opts = it.get("options", ["方法1", "方法2", "方法3"])
+                ans[it["id"]] = dict(zip(opts, v))
+                if any(r is None for r in v) or len(set(v)) != len(v):
+                    missing.append(it["id"] + "（順位が重複・未入力）")
+                continue
+            val = v[0].strip() if isinstance(v[0], str) else v[0]
+            if it["type"] == "likert" and val:
+                val = int(val)
+            ans[it["id"]] = val
+            if it.get("required", True) and val in (None, ""):
+                missing.append(it["id"])
+        return ans, missing
+
+
+# ---------------------------------------------------------------- 実験者用の欄
+
+def trial_note(k, n, cond, kw, sdir, r, pair, reason) -> str:
+    L = [f"**試行{k}：方法{n} ＝ {cond}・{kw}**　" + (f"`{sdir}`" if sdir else "セッションがまだありません")]
+    if r:
+        pr = f"{r['played_ratio'] * 100:.0f}%" if r.get("played_ratio") is not None else "—"
+        L.append(f"- 探した時間 {r['search_min']} 分／提示 {r['n_presented']} 個／聴いた割合 {pr}")
+        if cond in ("P", "N"):
+            L.append(f"- 右へ進むまでの引き直し {r['n_init_before_right']} 回／やり直し {r['n_restart']} 回"
+                     f"（確認で取りやめ {r['n_restart_cancel']} 回）／世代を進めた {r['n_evolve']} 回")
+            L.append(f"- 最終音の出どころ {r['final_class']}（{CLASS_LABEL.get(r['final_class'], '')}）"
+                     f"／最初の出発点の系統のまま：{r['final_from_first_line']}")
+        else:
+            L.append(f"- 書き直した回数 {r['n_text_rounds']} 回")
+        if r.get("warnings"):
+            L.append(f"- ⚠ {r['warnings']}")
+    if pair:
+        L.append(f"- 聴き比べ：最初の音＝**{pair['first_is']}**（参加者には伏せる）")
+    elif reason:
+        L.append(f"- 聴き比べなし：{reason}")
+    return "\n".join(L)
+
+
+# ---------------------------------------------------------------- 画面
+
+def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr.Blocks:
+    pid = pid_dir.name
+    survey_dir = pid_dir / "survey"
+    stages = [only] if only else plan.stages
+    head_note = f"参加者 `{pid}`　順番 `{plan.order}`　お題 {'・'.join(plan.keywords)}"
+
+    def save(stage: str, ctx: dict, answers: dict) -> str:
+        survey_dir.mkdir(parents=True, exist_ok=True)
+        rec = {"participant_id": pid, "stage": stage, "order": plan.order, "keywords": plan.keywords,
+               "saved_at": datetime.now().isoformat(), **(ctx or {}), "answers": answers}
+        (survey_dir / f"{stage}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+        with open(survey_dir / "survey_log.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return DONE_MSG
+
+    def check(sec_vals: list[tuple[Section, list]]) -> tuple[dict, str | None]:
+        ans, miss = {}, []
+        for sec, vals in sec_vals:
+            a, m = sec.collect(vals)
+            ans.update(a)
+            miss += m
+        return ans, ("未回答の質問があります：" + "、".join(miss)) if miss else None
+
+    with gr.Blocks(title="アンケート", css=CSS, theme=gr.themes.Soft()) as demo:
+        with gr.Accordion("実験者用（参加者には見せない）", open=False, elem_classes=["staff"]):
+            stage_sel = gr.Radio([(plan.label(s), s) for s in stages], value=stages[0], label="表示する段階",
+                                 visible=only is None)
+            staff_md = gr.Markdown(head_note)
+
+        cols: dict[str, gr.Column] = {}
+        refresh = []   # 段階を表示するときに中身を作り直す関数と、その出力
+
+        # 事前・全体（中身は固定）
+        for key, stage in (("pre", "pre"), ("overall", "overall")):
+            if stage not in stages:
+                continue
+            with gr.Column(visible=stage == stages[0]) as cols[stage]:
+                gr.Markdown(f"## {items[key]['title']}\n{items[key]['intro']}")
+                sec = Section(items[key])
+                sec.build()
+                btn = gr.Button("回答を保存する", variant="primary")
+                status = gr.Markdown(elem_classes=["status-line"])
+
+            def fn(*vals, sec=sec, stage=stage):
+                ans, err = check([(sec, list(vals))])
+                return err or save(stage, {}, ans)
+            btn.click(fn, sec.flat(), status)
+
+        # 各試行の後
+        for stage in [s for s in stages if s.startswith("trial")]:
+            k, b, kw, n, cond = plan.trial(int(stage[5:]))
+            with gr.Column(visible=stage == stages[0]) as cols[stage]:
+                head = gr.Markdown()
+                sec = Section(items["condition"])
+                sec.build()
+                with gr.Group(visible=False) as ab_box:
+                    gr.Markdown(f"### {items['ab']['title']}\n{items['ab']['intro']}")
+                    with gr.Row():
+                        aud_a = gr.Audio(label="A", type="filepath", interactive=False, show_download_button=False)
+                        aud_b = gr.Audio(label="B", type="filepath", interactive=False, show_download_button=False)
+                    ab = Section(items["ab"])
+                    ab.build()
+                btn = gr.Button("回答を保存する", variant="primary")
+                status = gr.Markdown(elem_classes=["status-line"])
+                ctx = gr.State({})
+
+            def show(k=k, b=b, kw=kw, n=n, cond=cond, sec=sec, ab=ab):
+                sdir = find_session(pid_dir, cond, kw)
+                r = summarize_session(sdir) if sdir else None
+                pair, reason = None, ""
+                if sdir and cond in ("P", "N"):
+                    pair, reason, _ = assign_pair(sdir)
+                elif cond == "T":
+                    reason = "T の最初の音は未定（論点E）"
+                c = {"trial": k, "block": b, "position": n, "condition": cond, "task_keyword": kw,
+                     "session": str(sdir) if sdir else None, "ab_pair": pair, "ab_skipped_reason": reason or None}
+                head = (f"## {fill(items['condition']['title'], kw, n)}\n{items['condition']['intro']}  \n"
+                        f"お題：**{kw}**")
+                return ([trial_note(k, n, cond, kw, sdir, r, pair, reason), head, gr.update(visible=pair is not None),
+                         str(resolve(pair["A"])) if pair else None, str(resolve(pair["B"])) if pair else None, "", c]
+                        + sec.relabel(kw, n) + ab.relabel(kw, n))
+            refresh.append((stage, show, [staff_md, head, ab_box, aud_a, aud_b, status, ctx]
+                            + sec.flat() + sec.head_comps() + ab.flat() + ab.head_comps()))
+
+            def fn(c, *vals, sec=sec, ab=ab, stage=stage):
+                if not c:
+                    return "（実験者へ）段階を選び直してください"
+                nc = len(sec.flat())
+                parts = [(sec, list(vals[:nc]))] + ([(ab, list(vals[nc:]))] if c.get("ab_pair") else [])
+                ans, err = check(parts)
+                return err or save(stage, c, ans)
+            btn.click(fn, [ctx] + sec.flat() + ab.flat(), status)
+
+        # お題ごとの3つの音の聴き比べ
+        for stage in [s for s in stages if s.startswith("block")]:
+            b = int(stage[5:])
+            kw = plan.keywords[b - 1]
+            with gr.Column(visible=stage == stages[0]) as cols[stage]:
+                head = gr.Markdown()
+                with gr.Row():
+                    auds = [gr.Audio(label=x, type="filepath", interactive=False, show_download_button=False)
+                            for x in BLOCK_LABELS]
+                sec = Section(items["block"])
+                sec.build()
+                btn = gr.Button("回答を保存する", variant="primary")
+                status = gr.Markdown(elem_classes=["status-line"])
+                ctx = gr.State({})
+
+            def show(b=b, kw=kw, sec=sec):
+                asg, missing = block_assignment(pid_dir, plan, b)
+                head = f"## {fill(items['block']['title'], kw)}\n{fill(items['block']['intro'], kw)}"
+                if missing:
+                    note = f"**聴き比べ（{kw}）**：そろっていません — " + "、".join(missing)
+                    return [note, head + "\n\n（準備中です。実験者に声をかけてください）"] + [None] * 3 + ["", {}] \
+                        + sec.relabel(kw, None)
+                note = (f"**聴き比べ（{kw}）**　" + "／".join(f"{x}＝{asg[x]['condition']}" for x in BLOCK_LABELS)
+                        + "（参加者には伏せる）")
+                c = {"block": b, "task_keyword": kw,
+                     "assignment": {x: asg[x]["condition"] for x in BLOCK_LABELS},
+                     "audio": {x: asg[x]["audio"] for x in BLOCK_LABELS}}
+                return ([note, head] + [str(resolve(asg[x]["audio"])) for x in BLOCK_LABELS] + ["", c]
+                        + sec.relabel(kw, None))
+            refresh.append((stage, show, [staff_md, head] + auds + [status, ctx] + sec.flat() + sec.head_comps()))
+
+            def fn(c, *vals, sec=sec, stage=stage):
+                if not c:
+                    return "（実験者へ）3つの音がそろっていません"
+                ans, err = check([(sec, list(vals))])
+                return err or save(stage, c, ans)
+            btn.click(fn, [ctx] + sec.flat(), status)
+
+        # ---- 段階の切り替え ----
+        col_list = [cols[s] for s in stages]
+        all_outs = list(col_list) + [staff_md]
+        slots = {}
+        for stage, f, outs in refresh:
+            slots[stage] = (f, outs, len(all_outs))
+            all_outs += [o for o in outs if o is not staff_md]
+
+        def on_stage(stage):
+            ups = [gr.update(visible=(s == stage)) for s in stages]
+            note = head_note
+            rest = [gr.update()] * (len(all_outs) - len(stages) - 1)
+            if stage in slots:
+                f, outs, start = slots[stage]
+                vals = f()
+                note = vals[0]
+                body = vals[1:]
+                rest[start - len(stages) - 1:start - len(stages) - 1 + len(body)] = body
+            return ups + [note] + rest
+
+        stage_sel.change(on_stage, stage_sel, all_outs)
+        demo.load(on_stage, stage_sel, all_outs)
+    return demo
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="ユーザスタディのアンケート画面")
+    ap.add_argument("--pid_dir", type=Path, required=True, help="参加者フォルダ（P/N/T のセッションが入る）")
+    ap.add_argument("--order", required=True, help="方法の順番（例 PNT）。方法1〜3に対応し、どのお題でも同じ")
+    ap.add_argument("--keywords", default=DEFAULT_KEYWORDS, help="お題（実施順、カンマ区切り。1つでもよい）")
+    ap.add_argument("--stage", help="この段階だけを出す（pre, trial1.., block1.., overall）")
+    ap.add_argument("--items", type=Path, default=Path(__file__).resolve().parent / "survey_items.yaml")
+    ap.add_argument("--port", type=int, default=8081)
+    a = ap.parse_args()
+    order = a.order.upper()
+    if sorted(order) != ["N", "P", "T"]:
+        ap.error("--order は P・N・T の並べ替えにしてください")
+    keywords = [k.strip() for k in a.keywords.split(",") if k.strip()]
+    plan = Plan(order, keywords)
+    if a.stage and a.stage not in plan.stages:
+        ap.error(f"--stage は {', '.join(plan.stages)} のどれか")
+    items = yaml.safe_load(open(a.items, encoding="utf-8"))
+    demo = build(a.pid_dir.resolve(), plan, items, only=a.stage)
+    demo.launch(server_port=a.port, server_name="0.0.0.0", show_api=False,
+                allowed_paths=[str(ROOT / "output"), str(a.pid_dir.resolve())])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

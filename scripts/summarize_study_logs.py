@@ -149,9 +149,13 @@ def final_key(f: dict) -> tuple | None:
 
 
 def first_pick(log: list[dict]) -> tuple[str | None, str]:
-    """初回ガチャで最初に選んだ出発点の音声（提示用）。T は本人の選択がログにないので返さない。"""
+    """最初に選んだ出発点の音声（提示用）。T は本人の選択がログにないので返さない。
+
+    右へ進む前に「候補を出す」を何度か押していれば、選んだのは 2 回目以降の候補になる。
+    そのため候補の回数（gacha_round）では絞らず、最初の選択を使う（2026-11-17 修正）。
+    """
     for i, e in enumerate(log):
-        if e.get("action") == "seed_selection_choice" and e.get("gacha_round") == 1:
+        if e.get("action") == "seed_selection_choice":
             for h in reversed(log[:i]):
                 if h.get("action") == "history_add" and h.get("source") == "gacha":
                     return h.get("audio_path"), h.get("label", "")
@@ -353,18 +357,21 @@ def find_sessions(root: Path) -> list[Path]:
 
 
 def pick_one_per_cell(rows: list[dict]) -> list[dict]:
-    """参加者×条件に複数セッションがあれば、最終音を確定した最新のものを使う。"""
+    """参加者×条件×お題に複数セッションがあれば、最終音を確定した最新のものを使う。
+
+    2026-11-17 から、同じ参加者が同じ条件をお題ごとに行う（お題2つ×3条件）。そのためお題もセルに含める。
+    """
     cells = defaultdict(list)
     for r in rows:
-        cells[(r["participant_id"], r["condition"])].append(r)
+        cells[(r["participant_id"], r["condition"], r["task_keyword"])].append(r)
     out = []
-    for key, rs in sorted(cells.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+    for key, rs in sorted(cells.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
         rs.sort(key=lambda r: r["session"])
         done = [r for r in rs if r["final_class"] != "-"]
         chosen = (done or rs)[-1]
         if len(rs) > 1:
             chosen["warnings"] = "；".join(filter(None, [chosen["warnings"],
-                                                         f"同じ参加者×条件に {len(rs)} セッション（最新の確定済みを使用）"]))
+                                                         f"同じ参加者×条件×お題に {len(rs)} セッション（最新の確定済みを使用）"]))
         out.append(chosen)
     return out
 
@@ -425,27 +432,36 @@ def write_markdown(path: Path, rows: list[dict], root: Path) -> None:
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
 
 
-def make_pair(sdir: Path) -> int:
-    """最初の音と最終音を、どちらがどちらか伏せて A/B に割り当てる（割り当ては ab_pair.json に保存）。"""
+def assign_pair(sdir: Path) -> tuple[dict | None, str, bool]:
+    """最初の音と最終音を、どちらがどちらか伏せて A/B に割り当てる（割り当ては ab_pair.json に保存）。
+
+    戻り値：(割り当て or None, 理由, 成功扱いか)。A1（最終音＝最初の音）は聴き比べを飛ばすが、成功扱い。
+    割り当ては session ごとに決まった乱数で決め、何度呼んでも同じになる。
+    """
     r = summarize_session(sdir)
     if r["condition"] == "T":
-        print("T 条件は最初の音（本人の選択）がログにありません。1回目の生成の6個から選んでもらう運用にしてください。")
-        return 1
+        return None, "T 条件は最初の音（本人の選択）がログにありません。1回目の生成の6個から選んでもらう運用にしてください。", False
     if r["final_audio"] is None:
-        print("❌ 最終音が確定されていません")
-        return 1
+        return None, "最終音が確定されていません", False
     if r["first_audio_overwritten"]:
-        print("⚠️  初回ガチャの音声ファイルは、その後のガチャで上書きされています。この組は使えません。")
-        return 1
+        return None, "初回ガチャの音声ファイルは、その後のガチャで上書きされています。この組は使えません。", False
     if r["final_is_first"]:
-        print("最終音は最初に選んだ音そのもの（A1）です。聴き比べは飛ばし、そのことを記録してください。")
-        return 0
+        return None, "最終音は最初に選んだ音そのもの（A1）です。聴き比べは飛ばし、そのことを記録してください。", True
     seed = int(hashlib.sha256(str(sdir.resolve()).encode()).hexdigest(), 16) % (2 ** 32)
     first_is_a = random.Random(seed).random() < 0.5
     a, b = (r["first_audio"], r["final_audio"]) if first_is_a else (r["final_audio"], r["first_audio"])
     out = {"A": a, "B": b, "first_is": "A" if first_is_a else "B", "created": datetime.now().isoformat()}
     (sdir / "ab_pair.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"A: {resolve(a)}\nB: {resolve(b)}\n（どちらが最初の音かは {sdir / 'ab_pair.json'} に記録。参加者には伏せる）")
+    return out, "", True
+
+
+def make_pair(sdir: Path) -> int:
+    out, reason, ok = assign_pair(sdir)
+    if out is None:
+        print(("" if ok else "❌ ") + reason)
+        return 0 if ok else 1
+    print(f"A: {resolve(out['A'])}\nB: {resolve(out['B'])}\n"
+          f"（どちらが最初の音かは {sdir / 'ab_pair.json'} に記録。参加者には伏せる）")
     return 0
 
 

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""アンケート画面（study_survey.py）と試行スクリプト（run_self_trial.py）の段取りのテスト。
+
+GPU もブラウザも使わない。自己試行のログがあればそれを写して、2つのお題×3方法のセッションを作って確かめる。
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import run_self_trial as rst  # noqa: E402
+import study_survey as ss  # noqa: E402
+
+KW = ["元気の出る曲", "しっとりする曲"]
+fails = 0
+
+
+def ok(cond: bool, msg: str) -> None:
+    global fails
+    print(("  ✅ " if cond else "  ❌ ") + msg)
+    fails += not cond
+
+
+print("[1] 段階の並び")
+plan = ss.Plan("NTP", KW)
+ok(plan.stages == ["pre", "trial1", "trial2", "trial3", "block1", "trial4", "trial5", "trial6", "block2", "overall"],
+   f"2つのお題：{plan.stages}")
+ok(plan.trial(4) == (4, 2, KW[1], 1, "N"), "試行4 はお題2・方法1・N（方法の順番はお題が変わっても同じ）")
+one = ss.Plan("PNT", KW[:1])
+ok(one.stages == ["pre", "trial1", "trial2", "trial3", "block1", "overall"], "お題1つ：3試行＋聴き比べ1回")
+rp = rst.make_plan("NTP", KW, None)
+ok([(k, kw, lab, c) for k, _, kw, lab, c in rp] == [(t[0], t[2], f"方法{t[3]}", t[4]) for t in plan.trials],
+   "試行スクリプトとアンケート画面で、試行番号・お題・方法名・条件が一致")
+ok([p[4] for p in rst.make_plan("PNT", KW, "T")] == ["T", "T"], "--only T はお題ごとに1回ずつ")
+
+print("[2] お題ごとのセッションと、3つの音の割り当て")
+src = ROOT / "output" / "iec_self_trial" / "SELF_20261117_0136"
+if not all((src / c).exists() for c in "PNT"):
+    print("  （自己試行のログがないので飛ばす）")
+else:
+    with tempfile.TemporaryDirectory() as td:
+        pid = Path(td) / "DEMO"
+        for c in "PNT":
+            s = sorted((src / c).glob("session_*"))[-1]
+            for i, kw in enumerate(KW):
+                d = pid / c / f"{s.name}{i}"
+                shutil.copytree(s, d)
+                m = json.load(open(d / "session_meta.json", encoding="utf-8"))
+                m["task_keyword"] = kw
+                json.dump(m, open(d / "session_meta.json", "w", encoding="utf-8"), ensure_ascii=False)
+        p2 = ss.Plan("PNT", KW)
+        s1, s2 = ss.find_session(pid, "P", KW[0]), ss.find_session(pid, "P", KW[1])
+        ok(s1 is not None and s2 is not None and s1 != s2, "同じ方法でも、お題ごとに別のセッションを引く")
+        ok(ss.find_session(pid, "P", "癒やされる曲") is None, "やっていないお題は None")
+        asg, missing = ss.block_assignment(pid, p2, 1)
+        ok(not missing and sorted(asg[x]["condition"] for x in ss.BLOCK_LABELS) == ["N", "P", "T"],
+           f"X・Y・Z に P・N・T が1つずつ：{ {x: asg[x]['condition'] for x in ss.BLOCK_LABELS} }")
+        again, _ = ss.block_assignment(pid, p2, 1)
+        ok({x: again[x]["condition"] for x in ss.BLOCK_LABELS} == {x: asg[x]["condition"] for x in ss.BLOCK_LABELS},
+           "2回目も同じ割り当て（保存したものを読む）")
+        ok((pid / "survey" / "block1_assignment.json").exists(), "割り当てを survey/ に保存")
+        shutil.rmtree(ss.find_session(pid, "T", KW[1]))
+        _, missing2 = ss.block_assignment(pid, p2, 2)
+        ok(any(m.startswith("T") for m in missing2), f"足りない方法があれば並べない：{missing2}")
+
+print("[3] 質問の設定ファイル")
+import yaml  # noqa: E402
+items = yaml.safe_load(open(ROOT / "scripts" / "survey_items.yaml", encoding="utf-8"))
+ok(all(k in items for k in ("pre", "condition", "ab", "block", "overall")), "5つの節がそろっている")
+ids = [it["id"] for sec in items.values() for it in sec["items"]]
+ok(len(ids) == len(set(ids)), "質問の id が重複していない")
+words = ("進化", "提案", "選択非反映", "テキスト手打ち", "IEC", "c*", "N ", "P ")
+txt = json.dumps(items, ensure_ascii=False)
+ok(not any(w in txt for w in words), "参加者に見せる文に、条件名・専門用語が出ない")
+
+print()
+print("✅ 全て成功" if not fails else f"❌ {fails} 件失敗")
+sys.exit(1 if fails else 0)

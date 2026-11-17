@@ -1,0 +1,137 @@
+# アンケートの質問（草案 2026-11-17。local/ユーザスタディ_質問紙・インタビュー_草案.md と対応）
+# 文言を変えるときはこのファイルだけ書き換える。画面は scripts/study_survey.py。
+#
+# type:
+#   likert  … 7件法。low / high は両端の言葉
+#   choice  … 選択肢から1つ。options
+#   text    … 自由記述。required: false なら空でもよい
+#   rank    … 方法1〜3に順位を付ける（重複不可）
+# 文中の {お題} は、その方法で使ったお題に置き換わる。
+
+pre:
+  title: 事前アンケート
+  intro: 実験を始める前に、あなたのことについて教えてください。
+  items:
+    - id: age
+      type: choice
+      text: 年代
+      options: [10代, 20代, 30代, 40代以上]
+    - id: instrument
+      type: choice
+      text: 楽器の演奏や歌の経験はありますか
+      options: [なし, 1年未満, 1〜3年, 3年以上]
+    - id: dtm
+      type: choice
+      text: 作曲や DTM（パソコンでの音楽制作）の経験はありますか
+      options: [なし, 少し触ったことがある, 趣味で続けている, 仕事・研究で使う]
+    - id: music_ai
+      type: choice
+      text: 音楽を生成する AI（Suno など）を使ったことはありますか
+      options: [ない, 1〜2回, 何度もある]
+    - id: listen_freq
+      type: choice
+      text: 普段、音楽をどのくらい聴きますか
+      options: [ほとんど聴かない, 週に数回, ほぼ毎日]
+    - id: search_by_words
+      type: likert
+      text: 普段、音楽を探すとき、言葉（曲名・ジャンル・雰囲気）で検索することが多いですか
+      low: まったく当てはまらない
+      high: とてもよく当てはまる
+
+condition:
+  title: 方法{n}について
+  intro: いま使った方法について答えてください。
+  items:
+    - id: Q1
+      type: likert
+      text: 最終的に選んだ音は、あなたにとって「{お題}」にどのくらい近いですか
+      low: まったく近くない
+      high: とても近い
+    - id: Q2
+      type: likert
+      text: 最終的に選んだ音は、どのくらいあなたの好みですか
+      low: まったく好みでない
+      high: とても好み
+    - id: Q3
+      type: likert
+      text: 思いどおりに探せましたか
+      low: まったく思いどおりでなかった
+      high: とても思いどおりだった
+    - id: Q4
+      type: likert
+      text: 探すのは楽しかったですか
+      low: まったく楽しくなかった
+      high: とても楽しかった
+    - id: Q5
+      type: likert
+      text: 探すのは、どのくらい負担でしたか
+      low: まったく負担でなかった
+      high: とても負担だった
+    - id: Q_free
+      type: text
+      required: false
+      text: この方法で探していて、気づいたこと・困ったことがあれば書いてください
+
+ab:
+  title: 2つの音の聴き比べ
+  intro: A と B の2つの音を聴いて答えてください。何度聴いてもかまいません。
+  items:
+    - id: R1
+      type: choice
+      text: A と B、どちらが「{お題}」に近いですか
+      options: [A, B]
+    - id: R2
+      type: likert
+      text: A は「{お題}」にどのくらい近いですか
+      low: まったく近くない
+      high: とても近い
+    - id: R3
+      type: likert
+      text: B は「{お題}」にどのくらい近いですか
+      low: まったく近くない
+      high: とても近い
+
+block:
+  # お題ごとに、3つの方法の最終音を、方法を伏せ順番を入れ替えて X・Y・Z として並べる
+  title: 「{お題}」の3つの音の聴き比べ
+  intro: 「{お題}」について、3つの方法で最終的に選んだ音を、順番を入れ替えて並べました。どれがどの方法の音かは伏せてあります。何度聴いてもかまいません。
+  items:
+    - id: B_rank
+      type: rank
+      options: [X, Y, Z]
+      text: あなたにとって「{お題}」に近い順に、X・Y・Z に順位を付けてください
+    - id: B_X
+      type: likert
+      text: X は「{お題}」にどのくらい近いですか
+      low: まったく近くない
+      high: とても近い
+    - id: B_Y
+      type: likert
+      text: Y は「{お題}」にどのくらい近いですか
+      low: まったく近くない
+      high: とても近い
+    - id: B_Z
+      type: likert
+      text: Z は「{お題}」にどのくらい近いですか
+      low: まったく近くない
+      high: とても近い
+
+overall:
+  title: 全体について
+  intro: 3つの方法をすべて使い終えました。3つを振り返って答えてください。
+  items:
+    - id: S1
+      type: rank
+      text: お題に近い音にたどり着けた順に、方法1〜3に順位を付けてください
+    - id: S2
+      type: rank
+      text: 今後また使いたい順に、方法1〜3に順位を付けてください
+    - id: S3
+      type: text
+      text: 3つの方法には、どんな違いがあったと思いますか
+    # 【論点B】入れるかはゼミで決める。入れる場合は S3 の後に置く（先に聞くと S3 が誘導される）
+    # - id: S4_2
+    #   type: likert
+    #   text: 方法2では、選んだ音が次の候補に反映されていると感じましたか
+    #   low: まったく感じなかった
+    #   high: とても感じた
