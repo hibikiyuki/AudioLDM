@@ -149,11 +149,16 @@ def final_key(f: dict) -> tuple | None:
 
 
 def first_pick(log: list[dict]) -> tuple[str | None, str]:
-    """最初に選んだ出発点の音声（提示用）。T は本人の選択がログにないので返さない。
+    """最初に選んだ音（提示用）。P・N は最初に選んだ出発点、T は最初の生成の6個から ★ を付けた音。
+
+    T は 2026-11-21（study_v3）から text_first_pick を残す。それより前の T は返さない。
 
     右へ進む前に「候補を出す」を何度か押していれば、選んだのは 2 回目以降の候補になる。
     そのため候補の回数（gacha_round）では絞らず、最初の選択を使う（2026-11-17 修正）。
     """
+    for e in log:
+        if e.get("action") == "text_first_pick":
+            return e.get("audio_path"), e.get("label", "")
     for i, e in enumerate(log):
         if e.get("action") == "seed_selection_choice":
             for h in reversed(log[:i]):
@@ -187,6 +192,11 @@ def returns_replacing(log: list[dict], until: int) -> int:
             if prov and prov.get("origin") not in ("start_point", None):
                 n += 1
     return n
+
+
+def same_audio(a: str | None, b: str | None) -> bool:
+    pa, pb = resolve(a), resolve(b)
+    return pa is not None and pb is not None and pa.resolve() == pb.resolve()
 
 
 def first_overwritten(log: list[dict], path: str | None) -> bool | None:
@@ -290,7 +300,7 @@ def summarize_session(sdir: Path) -> dict:
     prov = (final or {}).get("provenance") or {}
     n_replaced = returns_replacing(log, log.index(final) if final else len(log))
     cls = classify(final, cond, replaced_before_final=n_replaced > 0)
-    first_audio, _first_label = first_pick(log) if cond in ("P", "N") else (None, "")
+    first_audio, _first_label = first_pick(log)
     # 2026-11-13 より前は、第0世代からガチャへ戻ると初回ガチャの音声が上書きされていた
     overwritten = first_overwritten(log, first_audio) if first_audio else None
     if overwritten:
@@ -345,7 +355,8 @@ def summarize_session(sdir: Path) -> dict:
         **plays,
         "first_audio": first_audio,
         "final_audio": final_audio,
-        "final_is_first": cls == "A1" if cond in ("P", "N") else None,
+        "final_is_first": (cls == "A1" if cond in ("P", "N")
+                           else (same_audio(first_audio, final_audio) if first_audio else None)),
         "first_audio_overwritten": bool(overwritten),
         "warnings": "；".join(warns),
     }
@@ -432,23 +443,28 @@ def write_markdown(path: Path, rows: list[dict], root: Path) -> None:
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
 
 
-def assign_pair(sdir: Path) -> tuple[dict | None, str, bool]:
+def assign_pair(sdir: Path, first_is_a: bool | None = None) -> tuple[dict | None, str, bool]:
     """最初の音と最終音を、どちらがどちらか伏せて A/B に割り当てる（割り当ては ab_pair.json に保存）。
 
-    戻り値：(割り当て or None, 理由, 成功扱いか)。A1（最終音＝最初の音）は聴き比べを飛ばすが、成功扱い。
-    割り当ては session ごとに決まった乱数で決め、何度呼んでも同じになる。
+    戻り値：(割り当て or None, 理由, 成功扱いか)。最終音＝最初の音（P・N の A1、T で最初の ★ に決めた）は
+    聴き比べを飛ばすが、成功扱い。
+    first_is_a：最初の音を A に置くか。アンケート画面は、参加者・お題・方法の位置からちょうど半々になるよう
+    決めて渡す（ab_first_is_a）。渡さなければ session ごとに決まった乱数で決める（何度呼んでも同じ）。
     """
     r = summarize_session(sdir)
-    if r["condition"] == "T":
-        return None, "T 条件は最初の音（本人の選択）がログにありません。1回目の生成の6個から選んでもらう運用にしてください。", False
+    if r["first_audio"] is None:
+        why = ("T の最初の音の記録がありません（2026-11-21 より前の版）" if r["condition"] == "T"
+               else "最初に選んだ音が見つかりません")
+        return None, why, False
     if r["final_audio"] is None:
         return None, "最終音が確定されていません", False
     if r["first_audio_overwritten"]:
         return None, "初回ガチャの音声ファイルは、その後のガチャで上書きされています。この組は使えません。", False
     if r["final_is_first"]:
-        return None, "最終音は最初に選んだ音そのもの（A1）です。聴き比べは飛ばし、そのことを記録してください。", True
-    seed = int(hashlib.sha256(str(sdir.resolve()).encode()).hexdigest(), 16) % (2 ** 32)
-    first_is_a = random.Random(seed).random() < 0.5
+        return None, "最終音は最初に選んだ音そのものです（P・N では A1）。聴き比べは飛ばし、そのことを記録してください。", True
+    if first_is_a is None:
+        seed = int(hashlib.sha256(str(sdir.resolve()).encode()).hexdigest(), 16) % (2 ** 32)
+        first_is_a = random.Random(seed).random() < 0.5
     a, b = (r["first_audio"], r["final_audio"]) if first_is_a else (r["final_audio"], r["first_audio"])
     out = {"A": a, "B": b, "first_is": "A" if first_is_a else "B", "created": datetime.now().isoformat()}
     (sdir / "ab_pair.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")

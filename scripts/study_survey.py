@@ -8,7 +8,8 @@
 
 段階：
   pre        事前アンケート
-  trial<k>   試行 k の直後（k=1..3×お題数）。Q1〜Q5 と、最初の音と最終音の聴き比べ（P・N）
+  trial<k>   試行 k の直後（k=1..3×お題数）。Q1〜Q5 と、最初の音と最終音の聴き比べ（3方法とも。
+             T の最初の音は、最初の生成の6個から ★ を付けた音）
   block<b>   お題 b の3試行の後。3方法の最終音を、方法を伏せ順番を入れ替えて X・Y・Z として並べる
   overall    全体
   done       終わりの画面（保存するものはない。run_self_trial.py が最後に出す）
@@ -28,6 +29,7 @@ import argparse
 import hashlib
 import json
 import random
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -39,8 +41,18 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from summarize_study_logs import CLASS_LABEL, assign_pair, resolve, summarize_session  # noqa: E402
 
-sys.path.insert(0, str(ROOT))
-from audioldm.stage_follow import FOLLOW_HEAD  # noqa: E402
+
+
+def _load_follow_head() -> str:
+    """audioldm/stage_follow.py だけを読む（audioldm パッケージ全体を読み込むと librosa まで読み、遅く、落ちることもある）。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("stage_follow", ROOT / "audioldm" / "stage_follow.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.FOLLOW_HEAD
+
+
+FOLLOW_HEAD = _load_follow_head()
 
 LIKERT = [str(i) for i in range(1, 8)]
 DEFAULT_KEYWORDS = "元気の出る曲,しっとりする曲"
@@ -139,6 +151,17 @@ def block_assignment(pid_dir: Path, plan: Plan, b: int) -> tuple[dict, list[str]
     path.write_text(json.dumps({**out, "keyword": kw, "created": datetime.now().isoformat()},
                                ensure_ascii=False, indent=2), encoding="utf-8")
     return out, []
+
+
+def ab_first_is_a(pid: str, b: int, n: int) -> bool:
+    """聴き比べで、最初の音を A に置くか。くじではなく、ちょうど半々になるよう決める。
+
+    同じ方法（位置 n）はお題1とお題2で A・B が入れ替わる。お題が1つの形では、参加者番号の
+    偶奇で入れ替わる（番号のない ID はハッシュの偶奇）。同じお題の中でも方法ごとに交互になる。
+    """
+    m = re.search(r"(\d+)$", pid)
+    k = int(m.group(1)) if m else int(hashlib.sha256(pid.encode()).hexdigest(), 16)
+    return (b + n + k) % 2 == 0
 
 
 # ---------------------------------------------------------------- 質問の部品
@@ -320,10 +343,8 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
                 sdir = find_session(pid_dir, cond, kw)
                 r = summarize_session(sdir) if sdir else None
                 pair, reason = None, ""
-                if sdir and cond in ("P", "N"):
-                    pair, reason, _ = assign_pair(sdir)
-                elif cond == "T":
-                    reason = "T の最初の音は未定（論点E）"
+                if sdir:
+                    pair, reason, _ = assign_pair(sdir, first_is_a=ab_first_is_a(pid, b, n))
                 c = {"trial": k, "block": b, "position": n, "condition": cond, "task_keyword": kw,
                      "session": str(sdir) if sdir else None, "ab_pair": pair, "ab_skipped_reason": reason or None}
                 head = (f"## {fill(items['condition']['title'], kw, n)}\n{items['condition']['intro']}  \n"

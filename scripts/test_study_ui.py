@@ -167,7 +167,7 @@ def main() -> int:
         check(f"{cond}: 左で選んだ音は右に1つだけ、位置は毎回同じではない",
               None not in pos and len(set(pos)) > 1, str(pos))
         check(f"{cond}: 並べ替えたことをセッションに残す",
-              itf.session_meta.get("shuffle_initial") is True and itf.session_meta.get("ui") == "study_v2")
+              itf.session_meta.get("shuffle_initial") is True and itf.session_meta.get("ui") == UI_VERSION)
 
     print("\n[4] 違いはログにだけ残る")
     logs = {k: json.load(open(os.path.join(v["tmp"], "interaction_log.json"), encoding="utf-8"))
@@ -211,6 +211,51 @@ def main() -> int:
     check("text_baseline_generate と text_baseline_final がログに残る",
           any(e["action"] == "text_baseline_generate" for e in log)
           and any(e["action"] == "text_baseline_final" for e in log))
+
+    print("\n[6b] T の最初の音（最初の生成の6個から ★ を付けるまで生成し直せない）")
+    tmp = tempfile.mkdtemp()
+    demo, c, itf = make(tmp, "T")
+    s1 = c.generate_text("やさしいピアノ")
+    first_paths = list(c.text_paths)
+    s2 = c.generate_text("明るいギター")          # ★ を付ける前の生成し直し
+    unchanged = c.text_paths == first_paths
+    s3 = c.star("text", 4)
+    s4 = c.generate_text("明るいギター")
+    s5 = c.star("text", 1)
+    check("最初の生成の後は ★ を頼む", s1 == MSG["text_shown_first"].format(n=6), s1)
+    check("★ の前は生成し直せない", s2 == MSG["text_first_need"] and unchanged, s2)
+    check("最初の ★ で「ここからは自由に」", s3.startswith("★") and "自由に" in s3, s3)
+    check("★ の後は生成し直せる", s4 == MSG["text_shown"].format(n=6), s4)
+    check("2つ目からの ★ はふつうの文", s5 == MSG["star_added"].format(label=s5[2:].split(" を")[0]), s5)
+    log = json.load(open(os.path.join(tmp, "interaction_log.json"), encoding="utf-8"))
+    fp = [e for e in log if e["action"] == "text_first_pick"]
+    check("最初の音がログに残る（1つだけ、1回目の生成の音）",
+          len(fp) == 1 and fp[0]["round"] == 1 and fp[0]["audio_path"] == first_paths[4], str(fp))
+    from summarize_study_logs import first_pick as _fp  # noqa: E402
+    check("集計で T の最初の音が引ける", _fp(log)[0] == first_paths[4])
+    ph = [b.placeholder for b in demo.blocks.values() if isinstance(b, gr.Textbox)]
+    check("入力欄に例文を出さない", ph == ["ここに書いてください"], str(ph))
+
+    print("\n[6c] 最低時間（最初の操作から決められるまで）")
+    for cond in ("P", "T"):
+        _, c, itf = make(tempfile.mkdtemp(), cond)
+        c.min_search_seconds = 180
+        if cond == "T":
+            c.generate_text("やさしいピアノ")
+            c.star("text", 0)
+        else:
+            c.generate_left()
+            c.star("left", 0)
+        ch = c.history_choices()[0]
+        early = c.decide(ch, text_mode=cond == "T")
+        check(f"{cond}: 3分たつ前は決められない", early.startswith("まだ決められません") and not c.decided, early)
+        c.started_at = c.started_at - __import__("datetime").timedelta(seconds=181)
+        late = c.decide(ch, text_mode=cond == "T")
+        check(f"{cond}: 3分たてば決められる", c.decided and "決めました" in late, late)
+        log = json.load(open(os.path.join(itf.session_dir, "interaction_log.json"), encoding="utf-8"))
+        check(f"{cond}: 早すぎた「決める」をログに残す", any(e["action"] == "decide_too_early" for e in log))
+    _, c, _ = make(tempfile.mkdtemp(), "N")
+    check("最低時間の既定は 0（決めるのを止めない）", c.remaining_seconds() == 0)
 
     print("\n[7] 再生の記録")
     tmp = tempfile.mkdtemp()

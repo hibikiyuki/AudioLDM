@@ -16,6 +16,7 @@
       next  … いまの段階を打ち切って次へ（決められないまま時間が過ぎた、アンケートを飛ばす など）
       quit  … 中断する（Ctrl+C でも同じ）。続きは --resume で再開できる
   - どこまで終わったかを <参加者>/progress.json に残す。途中で落ちても --resume で続きから
+  - 最低時間（--min_minutes、既定 3 分）までは、画面が「これに決める」を受け付けない（3方法で同じ）
   - 上限の 1 分前と上限で知らせる（打ち切りはしない。時間は参加者が最初に操作したときから測る）
   - 試行の後に check_session_log.py で保存データを点検する
 始める前に、GPU が見えるか・モデル・翻訳・ポート・空き容量を点検する（❌ があれば始めない）。
@@ -144,9 +145,12 @@ class Commands:
 
 # ---------------------------------------------------------------- 起動・停止
 
-def build_command(cond: str, keyword: str, label: str, args, pid: str | None = None) -> list[str]:
+def build_command(cond: str, keyword: str, label: str, args, pid: str | None = None,
+                  min_minutes: float | None = None) -> list[str]:
+    min_minutes = args.min_minutes if min_minutes is None else min_minutes
     cmd = [sys.executable, str(LAUNCHER), "--backend", "musicldm",
            "--port", str(args.port), "--present_seconds", "5.12",
+           "--min_search_seconds", f"{min_minutes * 60:g}",
            "--task_keyword", keyword, "--method_label", label,
            "--participant_id", pid or args.participant_id, "--condition", cond,
            "--order", args.order, "--output_dir", args.output_dir]
@@ -370,7 +374,7 @@ def preflight(args, plan: list[tuple], survey: bool, env: dict) -> bool:
 # ---------------------------------------------------------------- 試行・アンケート
 
 def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, minutes: float,
-              pid: str, cmds: Commands) -> dict:
+              pid: str, cmds: Commands, min_minutes: float = 0.0) -> dict:
     """画面を起動し、参加者が「これに決める」を押すまで待って止める。
 
     戻り値：{ok, decided, minutes, session_dir, check_exit}。ok=False は画面が落ちた・立ち上がらなかった。
@@ -379,7 +383,7 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
     before = sessions(cond_dir)
     cmds.drain()
     print("  画面を起動しています（モデルの読み込みに少しかかります。参加者のタブは自動で切り替わります）")
-    proc = start_server(build_command(cond, kw, label, args, pid), log_path, env)
+    proc = start_server(build_command(cond, kw, label, args, pid, min_minutes), log_path, env)
     res = {"ok": False, "decided": False, "minutes": None, "session_dir": None, "check_exit": None}
     try:
         if not wait_for_port(args.port, proc, args.startup_timeout, cmds):
@@ -389,7 +393,11 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
         print("  参加者が「これに決める」を押すと、自動でアンケートに進みます。"
               "（打ち切るときは next、中断は quit）")
         sdir, t_first, warned = None, None, 0
-        marks = [max(0.0, minutes - 1) * 60, minutes * 60]
+        marks = [(max(0.0, minutes - 1) * 60, f"残り1分です（{max(0.0, minutes - 1):g}分経過）"),
+                 (minutes * 60, f"時間になりました（{minutes:g}分）。「残した音」から1つ決めてもらう")]
+        if 0 < min_minutes < minutes:
+            marks.append((min_minutes * 60, f"{min_minutes:g}分たちました（ここから決められます）"))
+        marks.sort()
         while True:
             if proc.poll() is not None:
                 print(f"\n❌ 画面が止まりました（終了コード {proc.returncode}）。ログ：{log_path}")
@@ -404,10 +412,8 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
                     print(f"  ⏱ 探し始めました（{t_first:%H:%M:%S}）", flush=True)
             if t_first is not None:
                 el = (datetime.now() - t_first).total_seconds()
-                while warned < len(marks) and el >= marks[warned]:
-                    msg = (f"残り1分です（{marks[0] / 60:g}分経過）" if warned == 0
-                           else f"時間になりました（{minutes:g}分）。「残した音」から1つ決めてもらう")
-                    print(f"\n⏱  {msg}", flush=True)
+                while warned < len(marks) and el >= marks[warned][0]:
+                    print(f"\n⏱  {marks[warned][1]}", flush=True)
                     warned += 1
             if decided(log):
                 res["decided"] = True
@@ -502,6 +508,8 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--anchor_follow", type=float, default=0.6)
     ap.add_argument("--minutes", type=float, default=5.0, help="1 試行の上限（知らせるだけ。打ち切りは実験者）")
+    ap.add_argument("--min_minutes", type=float, default=3.0,
+                    help="最低時間。最初の操作からこの時間までは「これに決める」を受け付けない（練習にはかけない）")
     ap.add_argument("--no_survey", action="store_true", help="アンケートを開かない")
     ap.add_argument("--practice", action="store_true",
                     help="本番の前に練習をする（文字で書く方法 → 選ぶ方法。参加者ID_practice に保存）")
@@ -531,7 +539,8 @@ def main() -> int:
     full = args.only is None   # 全試行を行うときだけ、事前・聴き比べ・全体を開く
 
     print(f"参加者ID：{args.participant_id}　保存先：{args.output_dir}/{args.participant_id}/")
-    print(f"方法の順番：{order}（方法1＝{order[0]}、方法2＝{order[1]}、方法3＝{order[2]}）　上限 {args.minutes:g} 分")
+    print(f"方法の順番：{order}（方法1＝{order[0]}、方法2＝{order[1]}、方法3＝{order[2]}）"
+          f"　最低 {args.min_minutes:g} 分・上限 {args.minutes:g} 分")
     for k, b, kw, label, cond in plan:
         print(f"  試行{k}：{label}（{cond} {COND_NAME[cond]}）　お題「{kw}」")
     print(f"  アンケート：{'あり（試行の合間に同じポートで開く）' if survey else 'なし'}")
@@ -540,6 +549,8 @@ def main() -> int:
               f"　各 {args.practice_minutes:g} 分目安　保存先 {args.participant_id}_practice/")
     print()
 
+    if not 0 <= args.min_minutes <= args.minutes:
+        ap.error("--min_minutes は 0 以上、--minutes 以下で")
     if args.dry_run:
         for k, b, kw, label, cond in plan:
             print(f"[試行{k} / {label} / {cond}]\n  " + " ".join(build_command(cond, kw, label, args)) + "\n")
@@ -597,7 +608,8 @@ def main() -> int:
                 def practice(cond=cond, what=what):
                     banner(f"練習：{what}（{cond}）　お題「{args.practice_keyword}」")
                     r = run_trial(cond, args.practice_keyword, "練習", args, env,
-                                  pdir / f"server_practice_{cond}.log", args.practice_minutes, ppid, cmds)
+                                  pdir / f"server_practice_{cond}.log", args.practice_minutes, ppid, cmds,
+                                  min_minutes=0.0)
                     if not r["ok"]:
                         raise RuntimeError("練習の画面が止まりました")
                 step(f"practice_{cond}", practice)
@@ -606,7 +618,7 @@ def main() -> int:
             def trial(k=k, b=b, kw=kw, label=label, cond=cond, idx=idx):
                 banner(f"試行{k}：{label}（{cond}：{COND_NAME[cond]}）　お題「{kw}」　[{idx + 1}/{len(plan)}]")
                 r = run_trial(cond, kw, label, args, env, pdir / f"server_trial{k}_{cond}.log", args.minutes,
-                              args.participant_id, cmds)
+                              args.participant_id, cmds, min_minutes=args.min_minutes)
                 if not r["ok"]:
                     raise RuntimeError(f"試行{k}の画面が止まりました")
                 records[:] = [x for x in records if x["trial"] != k]   # やり直した試行は新しいほうを残す

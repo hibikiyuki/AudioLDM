@@ -31,7 +31,9 @@ from audioldm.stage_follow import FOLLOW_HEAD
 
 # study_v2（2026-11-21）：右の最初の6個を並べ替える（選んだ音が必ず1番目に来ていた）。
 #   決めた後は決め直さない。段階の切り替わりにタブが自分でついていく（stage_follow）
-UI_VERSION = "study_v2"
+# study_v3（2026-11-21）：T は最初の生成の6個から1つ ★ を付けるまで生成し直せない（T の「最初の音」）。
+#   最低時間（min_search_seconds）までは「これに決める」を受け付けない。入力欄の例文をなくす
+UI_VERSION = "study_v3"
 
 # 第2段階の設定（デモ画面の既定値と同じ。参加者には見せない）
 #   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4
@@ -84,6 +86,11 @@ MSG = {
     "text_ready": "欲しい音を書いて「生成」を押してください。",
     "text_need_prompt": "欲しい音を書いてから「生成」を押してください。",
     "text_shown": "{n}個の音を出しました。",
+    "text_shown_first": "{n}個の音を出しました。まず、この中でいちばん近いと思う音に「★ 残す」を付けてください。",
+    "text_first_need": "まず、いま出ている音の中でいちばん近いと思う音に「★ 残す」を付けてください。"
+                       "そのあとで、生成し直せます。",
+    "text_first_done": "★ {label} を残しました。ここからは自由に探してください。",
+    "decide_too_early": "まだ決められません。あと{rest}ほど探してください（時間になると決められるようになります）。",
     "star_added": "★ {label} を残しました。",
     "star_dup": "{label} はもう残してあります。",
     "star_none": "残せる音がありません。",
@@ -117,9 +124,14 @@ class StudyController:
     生まれた音か分かりにくくなる。
     """
 
-    def __init__(self, interface: IECInterface, n_candidates: int):
+    def __init__(self, interface: IECInterface, n_candidates: int, min_search_seconds: float = 0.0):
         self.itf = interface
         self.n_candidates = int(n_candidates)
+        # 最低時間：最初の操作（候補を出す・生成）からこの秒数までは決められない。3方法で同じ
+        self.min_search_seconds = float(min_search_seconds or 0.0)
+        self.started_at: Optional[datetime] = None
+        # T の「最初の音」：最初の生成の6個から ★ を付けた音（P・N の「左で最初に選んだ音」に当たる）
+        self.text_first_pick: Optional[Dict] = None
         self.phase: Optional[str] = None   # None / "left" / "right"
         self.left_paths: List[str] = []
         self.right_paths: List[str] = []
@@ -141,9 +153,11 @@ class StudyController:
             meta["study_evolve"] = dict(STUDY_EVOLVE)
             meta["play_logged"] = True   # 再生をログに残す版（集計で「記録なし」と 0 を分ける）
             meta["shuffle_initial"] = system is not None
+            meta["min_search_seconds"] = self.min_search_seconds
 
     # ---------------- 左：出発点を選ぶ ----------------
     def generate_left(self) -> str:
+        self._mark_start()
         paths, msg, _seed = self.itf.run_seed_selection(
             "", self.n_candidates, "", per_candidate_c=True, progress=_noop_progress)
         if _failed(msg) or not paths:
@@ -211,6 +225,9 @@ class StudyController:
     def generate_text(self, prompt: str) -> str:
         if not prompt or not prompt.strip():
             return MSG["text_need_prompt"]
+        if self.text_paths and self.text_first_pick is None:
+            return MSG["text_first_need"]
+        self._mark_start()
         paths, _info, msg = self.itf.generate_text_baseline(prompt, progress=_noop_progress)
         if _failed(msg) or not paths:
             return MSG["error"]
@@ -224,6 +241,8 @@ class StudyController:
                 lines.append(f"英文を日本語に戻すと：{entry['back_translation_ja']}")
             lines.append("意図と違っていたら、書き換えて生成し直してください。")
         self.translation_note = "  \n".join(lines)
+        if self.text_first_pick is None:
+            return MSG["text_shown_first"].format(n=len(paths))
         return MSG["text_shown"].format(n=len(paths))
 
     # ---------------- 残した音（履歴） ----------------
@@ -267,9 +286,29 @@ class StudyController:
         if pick is None:
             return MSG["star_none"]
         label = self.history_label({**pick, "no": "", "reason": ""}).lstrip("# ").strip()
-        if self.itf.add_to_history(pick, "star"):
+        added = self.itf.add_to_history(pick, "star")
+        if side == "text" and self.text_first_pick is None:
+            self.text_first_pick = pick
+            self.itf._log({"timestamp": datetime.now().isoformat(), "action": "text_first_pick",
+                           "round": getattr(self.itf, "_text_baseline_round", None), "index": index,
+                           "audio_path": pick.get("path"), "label": label})
+            return MSG["text_first_done"].format(label=label)
+        if added:
             return MSG["star_added"].format(label=label)
         return MSG["star_dup"].format(label=label)
+
+    # ---------------- 最低時間 ----------------
+    def _mark_start(self) -> None:
+        if self.started_at is None:
+            self.started_at = datetime.now()
+
+    def remaining_seconds(self) -> float:
+        """最低時間まであと何秒か（0 なら決められる）。まだ何も操作していなければ最低時間そのもの。"""
+        if self.min_search_seconds <= 0:
+            return 0.0
+        if self.started_at is None:
+            return self.min_search_seconds
+        return max(0.0, self.min_search_seconds - (datetime.now() - self.started_at).total_seconds())
 
     # ---------------- 再生の記録 ----------------
     def log_play(self, side: str, index: Optional[int] = None, event: str = "play",
@@ -314,6 +353,12 @@ class StudyController:
         item = self.itf.history_item(choice)
         if item is None:
             return MSG["decide_need"]
+        rest = self.remaining_seconds()
+        if rest > 0:
+            self.itf._log({"timestamp": datetime.now().isoformat(), "action": "decide_too_early",
+                           "remaining_seconds": round(rest, 1)})
+            m, sec = divmod(int(rest + 0.999), 60)
+            return MSG["decide_too_early"].format(rest=(f"{m}分" if m else "") + (f"{sec}秒" if sec or not m else ""))
         self.decided = True
         size = len(getattr(self.itf, "selection_history", []) or [])
         if text_mode:
@@ -613,7 +658,7 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
             with gr.Row():
                 prompt_box = gr.Textbox(
                     label="欲しい音（日本語で書けます）", value="", scale=4,
-                    placeholder="例：あたたかくて、やわらかいピアノ")
+                    placeholder="ここに書いてください")
                 gen_btn = gr.Button("生成", variant="primary", scale=1)
             translation = gr.Markdown("", elem_classes=["translation"])
             cells, audios, stars = [], [], []
@@ -670,6 +715,7 @@ def create_study_interface(
     method_label: Optional[str] = None,
     task_keyword: Optional[str] = None,
     interface: Optional[IECInterface] = None,
+    min_search_seconds: float = 0.0,
     **interface_kwargs,
 ) -> Tuple[gr.Blocks, StudyController]:
     """実験用の画面を作る。
@@ -677,6 +723,7 @@ def create_study_interface(
     mode: "two_axis"（P・N。N は selection_feedback=False で起動する）/ "text_baseline"（T）
     n_candidates: 左（出発点を選ぶ）の候補数。既定は population_size。
     interface: テスト用。渡さなければ interface_kwargs から IECInterface を作る。
+    min_search_seconds: 最低時間（秒）。最初の操作からこの時間までは「これに決める」を受け付けない。
     """
     if mode not in ("two_axis", "text_baseline"):
         raise ValueError(f"実験用の画面は two_axis / text_baseline のみ: {mode}")
@@ -690,7 +737,7 @@ def create_study_interface(
         interface = IECInterface(population_size=population_size, task_keyword=task_keyword,
                                  show_directions=False, **interface_kwargs)
         interface.iec_system.ga_mode = "conditioning"
-    ctrl = StudyController(interface, n_candidates or population_size)
+    ctrl = StudyController(interface, n_candidates or population_size, min_search_seconds)
     build = build_text_blocks if mode == "text_baseline" else build_two_axis_blocks
     demo = build(ctrl, population_size, method_label, task_keyword)
     return demo, ctrl
