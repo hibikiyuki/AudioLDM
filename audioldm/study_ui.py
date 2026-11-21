@@ -33,7 +33,8 @@ from audioldm.stage_follow import FOLLOW_HEAD
 #   決めた後は決め直さない。段階の切り替わりにタブが自分でついていく（stage_follow）
 # study_v3（2026-11-21）：T は最初の生成の6個から1つ ★ を付けるまで生成し直せない（T の「最初の音」）。
 #   最低時間（min_search_seconds）までは「これに決める」を受け付けない。入力欄の例文をなくす
-UI_VERSION = "study_v3"
+# study_v4（2026-11-21）：上限（limit_seconds）を過ぎたら、画面の下に帯で知らせる（打ち切りはしない）
+UI_VERSION = "study_v4"
 
 # 第2段階の設定（デモ画面の既定値と同じ。参加者には見せない）
 #   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4
@@ -90,6 +91,7 @@ MSG = {
     "text_first_need": "まず、いま出ている音の中でいちばん近いと思う音に「★ 残す」を付けてください。"
                        "そのあとで、生成し直せます。",
     "text_first_done": "★ {label} を残しました。ここからは自由に探してください。",
+    "time_up": "時間になりました。「残した音」の中から1つ選んで、「これに決める」を押してください。",
     "decide_too_early": "まだ決められません。あと{rest}ほど探してください（時間になると決められるようになります）。",
     "star_added": "★ {label} を残しました。",
     "star_dup": "{label} はもう残してあります。",
@@ -124,11 +126,15 @@ class StudyController:
     生まれた音か分かりにくくなる。
     """
 
-    def __init__(self, interface: IECInterface, n_candidates: int, min_search_seconds: float = 0.0):
+    def __init__(self, interface: IECInterface, n_candidates: int, min_search_seconds: float = 0.0,
+                 limit_seconds: float = 0.0):
         self.itf = interface
         self.n_candidates = int(n_candidates)
         # 最低時間：最初の操作（候補を出す・生成）からこの秒数までは決められない。3方法で同じ
         self.min_search_seconds = float(min_search_seconds or 0.0)
+        # 上限：最初の操作からこの秒数を過ぎたら、画面の下に知らせを出す（打ち切りはしない）
+        self.limit_seconds = float(limit_seconds or 0.0)
+        self.time_up_logged = False
         self.started_at: Optional[datetime] = None
         # T の「最初の音」：最初の生成の6個から ★ を付けた音（P・N の「左で最初に選んだ音」に当たる）
         self.text_first_pick: Optional[Dict] = None
@@ -154,6 +160,7 @@ class StudyController:
             meta["play_logged"] = True   # 再生をログに残す版（集計で「記録なし」と 0 を分ける）
             meta["shuffle_initial"] = system is not None
             meta["min_search_seconds"] = self.min_search_seconds
+            meta["limit_seconds"] = self.limit_seconds
 
     # ---------------- 左：出発点を選ぶ ----------------
     def generate_left(self) -> str:
@@ -302,6 +309,18 @@ class StudyController:
         if self.started_at is None:
             self.started_at = datetime.now()
 
+    def time_up(self) -> bool:
+        """上限を過ぎていて、まだ決めていないか。初めて過ぎたときにログに残す。"""
+        if self.limit_seconds <= 0 or self.started_at is None or self.decided:
+            return False
+        if (datetime.now() - self.started_at).total_seconds() < self.limit_seconds:
+            return False
+        if not self.time_up_logged:
+            self.time_up_logged = True
+            self.itf._log({"timestamp": datetime.now().isoformat(), "action": "time_up_shown",
+                           "limit_seconds": self.limit_seconds})
+        return True
+
     def remaining_seconds(self) -> float:
         """最低時間まであと何秒か（0 なら決められる）。まだ何も操作していなければ最低時間そのもの。"""
         if self.min_search_seconds <= 0:
@@ -420,6 +439,14 @@ footer { display: none !important; }
     border: 1px solid #c0392b !important; font-weight: 600 !important;
 }
 .translation p { font-size: 13px; margin: 0 !important; }
+/* 上限の知らせ：画面の下に固定した帯（どこまでスクロールしていても見える。操作は止めない） */
+.gradio-container { padding-bottom: 72px !important; }
+.block.time-up {
+    position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 1000;
+    margin: 0 !important; padding: 12px 20px !important; text-align: center;
+    background: #fff4d6; border-top: 3px solid #e0a100; color: #3a2a00;
+}
+.time-up p { margin: 0 !important; font-size: 17px; font-weight: 600; }
 """
 
 STUDY_THEME = gr.themes.Base(
@@ -457,6 +484,23 @@ def _history_area():
 
 def _status(text: str):
     return gr.update(value=text)
+
+
+def _time_up_banner(ctrl: "StudyController") -> None:
+    """上限を過ぎたら、画面の下に帯で知らせる。5 秒ごとに確かめる（上限を決めていなければ何も置かない）。"""
+    if ctrl.limit_seconds <= 0:
+        return
+    banner = gr.Markdown(MSG["time_up"], visible=False, elem_classes=["time-up"])
+    shown = {"v": False}
+
+    def check():
+        now = ctrl.time_up()
+        if now == shown["v"]:
+            return gr.update()
+        shown["v"] = now
+        return gr.update(visible=now)
+
+    gr.Timer(5).tick(check, inputs=None, outputs=banner, show_progress="hidden")
 
 
 PLAY_EVENTS = ("play", "pause", "stop")
@@ -536,6 +580,7 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
                     back_btn = gr.Button("← 左に戻る", scale=1)
 
         history_radio, preview, decide_btn = _history_area()
+        _time_up_banner(ctrl)
 
         # ---------- 描画 ----------
         def _grid(paths, n, label_sel=None):
@@ -671,6 +716,7 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
                     cells.append(cell); audios.append(a); stars.append(s)
 
         history_radio, preview, decide_btn = _history_area()
+        _time_up_banner(ctrl)
 
         OUT = cells + audios + [status, translation]
 
@@ -716,6 +762,7 @@ def create_study_interface(
     task_keyword: Optional[str] = None,
     interface: Optional[IECInterface] = None,
     min_search_seconds: float = 0.0,
+    limit_seconds: float = 0.0,
     **interface_kwargs,
 ) -> Tuple[gr.Blocks, StudyController]:
     """実験用の画面を作る。
@@ -724,6 +771,7 @@ def create_study_interface(
     n_candidates: 左（出発点を選ぶ）の候補数。既定は population_size。
     interface: テスト用。渡さなければ interface_kwargs から IECInterface を作る。
     min_search_seconds: 最低時間（秒）。最初の操作からこの時間までは「これに決める」を受け付けない。
+    limit_seconds: 上限（秒）。最初の操作からこの時間を過ぎたら、画面の下に知らせを出す（打ち切りはしない）。
     """
     if mode not in ("two_axis", "text_baseline"):
         raise ValueError(f"実験用の画面は two_axis / text_baseline のみ: {mode}")
@@ -737,7 +785,7 @@ def create_study_interface(
         interface = IECInterface(population_size=population_size, task_keyword=task_keyword,
                                  show_directions=False, **interface_kwargs)
         interface.iec_system.ga_mode = "conditioning"
-    ctrl = StudyController(interface, n_candidates or population_size, min_search_seconds)
+    ctrl = StudyController(interface, n_candidates or population_size, min_search_seconds, limit_seconds)
     build = build_text_blocks if mode == "text_baseline" else build_two_axis_blocks
     demo = build(ctrl, population_size, method_label, task_keyword)
     return demo, ctrl

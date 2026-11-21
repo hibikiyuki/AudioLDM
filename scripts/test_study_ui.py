@@ -257,6 +257,32 @@ def main() -> int:
     _, c, _ = make(tempfile.mkdtemp(), "N")
     check("最低時間の既定は 0（決めるのを止めない）", c.remaining_seconds() == 0)
 
+    print("\n[6d] 上限の知らせ（画面の下の帯。打ち切りはしない）")
+    import datetime as _dt
+    demo0, c0, _ = make(tempfile.mkdtemp(), "P")
+    check("上限を決めなければ、帯も時計も置かない",
+          not any(isinstance(b, gr.Timer) for b in demo0.blocks.values()) and not c0.time_up())
+    itf = make_interface(tempfile.mkdtemp())
+    itf.iec_system = StubSystem()
+    itf.session_meta = {"condition": "P", "participant_id": "TEST", "population_size": 6}
+    demo, c = create_study_interface("two_axis", population_size=6, method_label="方法A", task_keyword="元気",
+                                     interface=itf, limit_seconds=300)
+    banners = [b for b in demo.blocks.values() if isinstance(b, gr.Markdown) and "time-up" in (b.elem_classes or [])]
+    check("上限を決めたら、帯（はじめは隠す）と時計を置く",
+          len(banners) == 1 and banners[0].visible is False
+          and any(isinstance(b, gr.Timer) for b in demo.blocks.values()))
+    check("操作する前は出さない", not c.time_up())
+    c.generate_left()
+    check("上限の前は出さない", not c.time_up())
+    c.started_at -= _dt.timedelta(seconds=301)
+    check("上限を過ぎたら出す", c.time_up() and c.time_up())
+    log = json.load(open(os.path.join(itf.session_dir, "interaction_log.json"), encoding="utf-8"))
+    check("出したことをログに1回だけ残す", sum(e["action"] == "time_up_shown" for e in log) == 1)
+    c.star("left", 0)
+    c.decide(c.history_choices()[0], text_mode=False)
+    check("決めたら消す", c.decided and not c.time_up())
+    check("帯の文は教示と同じ言い方", MSG["time_up"].startswith("時間になりました"))
+
     print("\n[7] 再生の記録")
     tmp = tempfile.mkdtemp()
     demo, c, itf = make(tmp, "P")

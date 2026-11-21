@@ -17,7 +17,8 @@
       quit  … 中断する（Ctrl+C でも同じ）。続きは --resume で再開できる
   - どこまで終わったかを <参加者>/progress.json に残す。途中で落ちても --resume で続きから
   - 最低時間（--min_minutes、既定 3 分）までは、画面が「これに決める」を受け付けない（3方法で同じ）
-  - 上限の 1 分前と上限で知らせる（打ち切りはしない。時間は参加者が最初に操作したときから測る）
+  - 上限（--minutes）を過ぎたら、画面の下に「時間になりました」の帯を出す（打ち切りはしない）。
+    ターミナルにも、上限の 1 分前と上限で知らせる（時間は参加者が最初に操作したときから測る）
   - 試行の後に check_session_log.py で保存データを点検する
 始める前に、GPU が見えるか・モデル・翻訳・ポート・空き容量を点検する（❌ があれば始めない）。
 --practice を付けると、本番の前に練習（文字で書く方法 → 選ぶ方法）をする。練習のログは
@@ -146,11 +147,13 @@ class Commands:
 # ---------------------------------------------------------------- 起動・停止
 
 def build_command(cond: str, keyword: str, label: str, args, pid: str | None = None,
-                  min_minutes: float | None = None) -> list[str]:
+                  min_minutes: float | None = None, limit_minutes: float | None = None) -> list[str]:
     min_minutes = args.min_minutes if min_minutes is None else min_minutes
+    limit_minutes = args.minutes if limit_minutes is None else limit_minutes
     cmd = [sys.executable, str(LAUNCHER), "--backend", "musicldm",
            "--port", str(args.port), "--present_seconds", "5.12",
            "--min_search_seconds", f"{min_minutes * 60:g}",
+           "--limit_seconds", f"{limit_minutes * 60:g}",
            "--task_keyword", keyword, "--method_label", label,
            "--participant_id", pid or args.participant_id, "--condition", cond,
            "--order", args.order, "--output_dir", args.output_dir]
@@ -374,7 +377,7 @@ def preflight(args, plan: list[tuple], survey: bool, env: dict) -> bool:
 # ---------------------------------------------------------------- 試行・アンケート
 
 def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, minutes: float,
-              pid: str, cmds: Commands, min_minutes: float = 0.0) -> dict:
+              pid: str, cmds: Commands, min_minutes: float = 0.0, show_limit: bool = True) -> dict:
     """画面を起動し、参加者が「これに決める」を押すまで待って止める。
 
     戻り値：{ok, decided, minutes, session_dir, check_exit}。ok=False は画面が落ちた・立ち上がらなかった。
@@ -383,7 +386,8 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
     before = sessions(cond_dir)
     cmds.drain()
     print("  画面を起動しています（モデルの読み込みに少しかかります。参加者のタブは自動で切り替わります）")
-    proc = start_server(build_command(cond, kw, label, args, pid, min_minutes), log_path, env)
+    proc = start_server(build_command(cond, kw, label, args, pid, min_minutes,
+                                      minutes if show_limit else 0.0), log_path, env)
     res = {"ok": False, "decided": False, "minutes": None, "session_dir": None, "check_exit": None}
     try:
         if not wait_for_port(args.port, proc, args.startup_timeout, cmds):
@@ -394,7 +398,9 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
               "（打ち切るときは next、中断は quit）")
         sdir, t_first, warned = None, None, 0
         marks = [(max(0.0, minutes - 1) * 60, f"残り1分です（{max(0.0, minutes - 1):g}分経過）"),
-                 (minutes * 60, f"時間になりました（{minutes:g}分）。「残した音」から1つ決めてもらう")]
+                 (minutes * 60, f"時間になりました（{minutes:g}分）。"
+                  + ("画面の下に知らせを出しました。決まらなければ声をかける" if show_limit
+                     else "「残した音」から1つ決めてもらう"))]
         if 0 < min_minutes < minutes:
             marks.append((min_minutes * 60, f"{min_minutes:g}分たちました（ここから決められます）"))
         marks.sort()
@@ -609,7 +615,7 @@ def main() -> int:
                     banner(f"練習：{what}（{cond}）　お題「{args.practice_keyword}」")
                     r = run_trial(cond, args.practice_keyword, "練習", args, env,
                                   pdir / f"server_practice_{cond}.log", args.practice_minutes, ppid, cmds,
-                                  min_minutes=0.0)
+                                  min_minutes=0.0, show_limit=False)
                     if not r["ok"]:
                         raise RuntimeError("練習の画面が止まりました")
                 step(f"practice_{cond}", practice)

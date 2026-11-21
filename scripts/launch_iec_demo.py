@@ -102,6 +102,9 @@ def main():
     parser.add_argument("--min_search_seconds", type=float, default=0.0,
                         help="実験用の画面のみ：最初の操作からこの秒数までは「これに決める」を受け付けない\n"
                              "（最低時間。3方法で同じにする。既定 0 = なし）")
+    parser.add_argument("--limit_seconds", type=float, default=0.0,
+                        help="実験用の画面のみ：最初の操作からこの秒数を過ぎたら、画面の下に「時間になりました」を\n"
+                             "出す（打ち切りはしない。既定 0 = 出さない）")
     parser.add_argument("--task_keyword", type=str, default=None,
                         help="お題のキーワード（例：「元気の出る曲」）。両条件の画面上部に同じ文言で出し、\n"
                              "session_meta.json と各ログに記録する（指導教員の提言 2026-10-20）")
@@ -185,6 +188,7 @@ def main():
                 method_label=args.method_label,
                 task_keyword=args.task_keyword,
                 min_search_seconds=args.min_search_seconds,
+                limit_seconds=args.limit_seconds,
                 model_name=args.model_name,
                 duration=args.duration,
                 backend=args.backend,
