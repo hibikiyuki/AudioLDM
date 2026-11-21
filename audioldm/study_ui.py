@@ -27,8 +27,11 @@ import gradio as gr
 
 from audioldm.iec_demo_gradio import EXCLUSIVE_AUDIO_JS
 from audioldm.iec_gradio import IECInterface
+from audioldm.stage_follow import FOLLOW_HEAD
 
-UI_VERSION = "study_v1"
+# study_v2（2026-11-21）：右の最初の6個を並べ替える（選んだ音が必ず1番目に来ていた）。
+#   決めた後は決め直さない。段階の切り替わりにタブが自分でついていく（stage_follow）
+UI_VERSION = "study_v2"
 
 # 第2段階の設定（デモ画面の既定値と同じ。参加者には見せない）
 #   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4
@@ -74,7 +77,7 @@ MSG = {
     "restart_cancel": "やり直さずに、右の候補を残しました。このまま続けられます。",
     "text_intro": (
         "欲しい音を日本語で書いて「生成」を押すと、{n}個の音が出ます。"
-        "思う音にならなければ、書き換えて生成し直してください。"
+        "同じ文のまま生成し直しても（毎回ちがう音が出ます）、書き換えてもかまいません。"
         "気に入った音は「★ 残す」で下の「残した音」にためられます。"
         "最後に、その中から1つを選んで「これに決める」を押してください。"
     ),
@@ -85,7 +88,8 @@ MSG = {
     "star_dup": "{label} はもう残してあります。",
     "star_none": "残せる音がありません。",
     "decide_need": "「残した音」から1つ選んでから押してください。",
-    "decided": "{label} に決めました。実験者に声をかけてください。",
+    "decided": "{label} に決めました。そのままお待ちください。",
+    "already_decided": "もう決めてあります。そのままお待ちください。",
     "error": "うまく生成できませんでした。実験者に声をかけてください。",
 }
 
@@ -124,12 +128,19 @@ class StudyController:
         # 今の出発点から右へ進んだか。進んだ後の「候補を出す」は最初からのやり直しになるので、
         # 画面で一度確かめる（うっかり押して探索を失うのを防ぐ）。「← 左に戻る」では切れない
         self.line_started = False
+        self.decided = False
+        # 右の最初の6個を並べ替える。並べ替えないと、左で選んだ音が必ず1番目に来て、
+        # 「1番目＝さっきの音」と覚えられてしまう（2026-11-18 自己試行で判明。P・N とも）
+        system = getattr(interface, "iec_system", None)
+        if system is not None:
+            system.shuffle_initial = True
         meta = getattr(interface, "session_meta", None)
         if isinstance(meta, dict):
             meta["ui"] = UI_VERSION
             meta["n_candidates_left"] = self.n_candidates
             meta["study_evolve"] = dict(STUDY_EVOLVE)
             meta["play_logged"] = True   # 再生をログに残す版（集計で「記録なし」と 0 を分ける）
+            meta["shuffle_initial"] = system is not None
 
     # ---------------- 左：出発点を選ぶ ----------------
     def generate_left(self) -> str:
@@ -297,9 +308,13 @@ class StudyController:
         self.itf._log(entry)   # 条件・参加者 ID は保存時に付く
 
     def decide(self, choice: Optional[str], text_mode: bool) -> str:
+        """最終音を決める。決めた後に押し直しても決め直さない（試行スクリプトは最初の決定で次へ進む）。"""
+        if self.decided:
+            return MSG["already_decided"]
         item = self.itf.history_item(choice)
         if item is None:
             return MSG["decide_need"]
+        self.decided = True
         size = len(getattr(self.itf, "selection_history", []) or [])
         if text_mode:
             self.itf.finalize_text_baseline(item, size)
@@ -427,7 +442,7 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
     K, POP = ctrl.n_candidates, population_size
 
     with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
-                   js=EXCLUSIVE_AUDIO_JS) as demo:
+                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD) as demo:
         _header(method_label, task_keyword, MSG["two_axis_intro"])
         status = gr.Markdown(MSG["left_ready"], elem_classes=["status-line"])
         left_sel = gr.State(-1)
@@ -590,7 +605,7 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
                       method_label: Optional[str], task_keyword: Optional[str]) -> gr.Blocks:
     POP = population_size
     with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
-                   js=EXCLUSIVE_AUDIO_JS) as demo:
+                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD) as demo:
         _header(method_label, task_keyword, MSG["text_intro"].format(n=POP))
         status = gr.Markdown(MSG["text_ready"], elem_classes=["status-line"])
 

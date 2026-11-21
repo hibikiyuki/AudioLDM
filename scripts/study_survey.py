@@ -11,6 +11,7 @@
   trial<k>   試行 k の直後（k=1..3×お題数）。Q1〜Q5 と、最初の音と最終音の聴き比べ（P・N）
   block<b>   お題 b の3試行の後。3方法の最終音を、方法を伏せ順番を入れ替えて X・Y・Z として並べる
   overall    全体
+  done       終わりの画面（保存するものはない。run_self_trial.py が最後に出す）
 
 GPU もモデルも使わない。質問の文言は scripts/survey_items.yaml に書く。
 回答は <pid_dir>/survey/<段階>.json に保存し、保存のたびに survey_log.jsonl にも追記する。
@@ -38,10 +39,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from summarize_study_logs import CLASS_LABEL, assign_pair, resolve, summarize_session  # noqa: E402
 
+sys.path.insert(0, str(ROOT))
+from audioldm.stage_follow import FOLLOW_HEAD  # noqa: E402
+
 LIKERT = [str(i) for i in range(1, 8)]
 DEFAULT_KEYWORDS = "元気の出る曲,しっとりする曲"
 BLOCK_LABELS = ["X", "Y", "Z"]
-DONE_MSG = "保存しました。実験者に声をかけてください。"
+DONE_MSG = "保存しました。次の画面に進みます。そのままお待ちください。"
+END_MSG = "## 以上で終わりです\nご協力ありがとうございました。実験者に声をかけてください。"
 
 CSS = """
 .gradio-container { max-width: 860px !important; margin: 0 auto !important;
@@ -161,6 +166,9 @@ class Section:
                 c = [gr.Radio(it["options"], label=fill(it["text"]))]
             elif t == "text":
                 c = [gr.Textbox(label=fill(it["text"]), lines=3)]
+            elif t == "number":
+                c = [gr.Number(label=fill(it["text"]), value=None, precision=0,
+                               minimum=it.get("min"), maximum=it.get("max"))]
             elif t == "rank":
                 opts = it.get("options", ["方法1", "方法2", "方法3"])
                 ranks = [f"{i}位" for i in range(1, len(opts) + 1)]
@@ -201,6 +209,11 @@ class Section:
             val = v[0].strip() if isinstance(v[0], str) else v[0]
             if it["type"] == "likert" and val:
                 val = int(val)
+            if it["type"] == "number" and val is not None:
+                val = int(val)
+                lo, hi = it.get("min"), it.get("max")
+                if (lo is not None and val < lo) or (hi is not None and val > hi):
+                    missing.append(f"{it['id']}（{lo}〜{hi} の数字で）")
             ans[it["id"]] = val
             if it.get("required", True) and val in (None, ""):
                 missing.append(it["id"])
@@ -238,14 +251,19 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
     stages = [only] if only else plan.stages
     head_note = f"参加者 `{pid}`　順番 `{plan.order}`　お題 {'・'.join(plan.keywords)}"
 
-    def save(stage: str, ctx: dict, answers: dict) -> str:
+    def save(stage: str, ctx: dict, answers: dict):
         survey_dir.mkdir(parents=True, exist_ok=True)
         rec = {"participant_id": pid, "stage": stage, "order": plan.order, "keywords": plan.keywords,
                "saved_at": datetime.now().isoformat(), **(ctx or {}), "answers": answers}
         (survey_dir / f"{stage}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
         with open(survey_dir / "survey_log.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        return DONE_MSG
+        # 1段階だけ出しているとき（試行スクリプトから）は、保存したらボタンを止める。
+        # 試行スクリプトが保存に気づいて次の画面へ切り替える。二度押しで上書きしないように
+        return DONE_MSG, gr.update(interactive=only is None)
+
+    def fail(msg: str):
+        return msg, gr.update()
 
     def check(sec_vals: list[tuple[Section, list]]) -> tuple[dict, str | None]:
         ans, miss = {}, []
@@ -255,7 +273,7 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
             miss += m
         return ans, ("未回答の質問があります：" + "、".join(miss)) if miss else None
 
-    with gr.Blocks(title="アンケート", css=CSS, theme=gr.themes.Soft()) as demo:
+    with gr.Blocks(title="アンケート", css=CSS, theme=gr.themes.Soft(), head=FOLLOW_HEAD) as demo:
         with gr.Accordion("実験者用（参加者には見せない）", open=False, elem_classes=["staff"]):
             stage_sel = gr.Radio([(plan.label(s), s) for s in stages], value=stages[0], label="表示する段階",
                                  visible=only is None)
@@ -277,8 +295,8 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
 
             def fn(*vals, sec=sec, stage=stage):
                 ans, err = check([(sec, list(vals))])
-                return err or save(stage, {}, ans)
-            btn.click(fn, sec.flat(), status)
+                return fail(err) if err else save(stage, {}, ans)
+            btn.click(fn, sec.flat(), [status, btn])
 
         # 各試行の後
         for stage in [s for s in stages if s.startswith("trial")]:
@@ -318,12 +336,12 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
 
             def fn(c, *vals, sec=sec, ab=ab, stage=stage):
                 if not c:
-                    return "（実験者へ）段階を選び直してください"
+                    return fail("（実験者へ）段階を選び直してください")
                 nc = len(sec.flat())
                 parts = [(sec, list(vals[:nc]))] + ([(ab, list(vals[nc:]))] if c.get("ab_pair") else [])
                 ans, err = check(parts)
-                return err or save(stage, c, ans)
-            btn.click(fn, [ctx] + sec.flat() + ab.flat(), status)
+                return fail(err) if err else save(stage, c, ans)
+            btn.click(fn, [ctx] + sec.flat() + ab.flat(), [status, btn])
 
         # お題ごとの3つの音の聴き比べ
         for stage in [s for s in stages if s.startswith("block")]:
@@ -358,10 +376,10 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
 
             def fn(c, *vals, sec=sec, stage=stage):
                 if not c:
-                    return "（実験者へ）3つの音がそろっていません"
+                    return fail("（実験者へ）3つの音がそろっていません")
                 ans, err = check([(sec, list(vals))])
-                return err or save(stage, c, ans)
-            btn.click(fn, [ctx] + sec.flat(), status)
+                return fail(err) if err else save(stage, c, ans)
+            btn.click(fn, [ctx] + sec.flat(), [status, btn])
 
         # ---- 段階の切り替え ----
         col_list = [cols[s] for s in stages]
@@ -393,7 +411,7 @@ def main() -> int:
     ap.add_argument("--pid_dir", type=Path, required=True, help="参加者フォルダ（P/N/T のセッションが入る）")
     ap.add_argument("--order", required=True, help="方法の順番（例 PNT）。方法1〜3に対応し、どのお題でも同じ")
     ap.add_argument("--keywords", default=DEFAULT_KEYWORDS, help="お題（実施順、カンマ区切り。1つでもよい）")
-    ap.add_argument("--stage", help="この段階だけを出す（pre, trial1.., block1.., overall）")
+    ap.add_argument("--stage", help="この段階だけを出す（pre, trial1.., block1.., overall, done）")
     ap.add_argument("--items", type=Path, default=Path(__file__).resolve().parent / "survey_items.yaml")
     ap.add_argument("--port", type=int, default=8081)
     a = ap.parse_args()
@@ -402,6 +420,11 @@ def main() -> int:
         ap.error("--order は P・N・T の並べ替えにしてください")
     keywords = [k.strip() for k in a.keywords.split(",") if k.strip()]
     plan = Plan(order, keywords)
+    if a.stage == "done":
+        with gr.Blocks(title="アンケート", css=CSS, theme=gr.themes.Soft(), head=FOLLOW_HEAD) as demo:
+            gr.Markdown(END_MSG)
+        demo.launch(server_port=a.port, server_name="0.0.0.0", show_api=False)
+        return 0
     if a.stage and a.stage not in plan.stages:
         ap.error(f"--stage は {', '.join(plan.stages)} のどれか")
     items = yaml.safe_load(open(a.items, encoding="utf-8"))

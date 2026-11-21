@@ -96,21 +96,29 @@ def main() -> int:
         tmp = tempfile.mkdtemp()
         _, c, itf = make(tmp, cond)
         st = []
+        # 右で選んだ音が、既に残した音と同じか（同じ音は一覧に重ねない）。右の最初の6個は
+        # 並べ替えるので、左で選んだ音が選んだ枠に入ることがある。P と N で入る枠が違うので数えておく
+        dup = 0
+
+        def n_dup(idxs):
+            keys = [h["key"] for h in itf.selection_history]
+            return sum(itf._sound_key(itf.current_results[j][0]) in keys for j in idxs)
         st.append(c.next_right([0]))            # 右がまだない
         st.append(c.generate_left())
         st.append(c.start_right(None))          # 左で選んでいない
         st.append(c.start_right(2))
         st.append(c.next_right([]))             # 右で選んでいない
+        dup += n_dup([1, 3])
         st.append(c.next_right([1, 3]))
         st.append(c.back_left([0, 1]))          # 2つ選んで戻ろうとした
         # 持ち帰る音が既に残した音と同じか（P のエリートは前の回の音そのもの）
-        keys = [h["key"] for h in itf.selection_history]
-        dup = itf._sound_key(itf.current_results[4][0]) in keys
+        dup += n_dup([4])
         st.append(c.back_left([4]))
         right_after_back = list(c.right_paths)
         st.append(c.star("right", 0))           # 右は片づいている
         st.append(c.star("left", 5))
         st.append(c.start_right(0))
+        dup += n_dup([2])
         st.append(c.next_right([2]))
         # ★ を付ける右の枠。P ではエリート（既に残した音そのもの）が右のどこかに入るので、
         # それに当たると「もう残してあります」になる（出てくる音の違いで、画面の違いではない）。
@@ -131,13 +139,14 @@ def main() -> int:
     p, n = runs["P"], runs["N"]
     diff = [(i, a, b) for i, (a, b) in enumerate(zip(p["status"], n["status"])) if a != b]
     check("状況欄の文が全操作で同じ", not diff and len(p["status"]) == len(n["status"]), str(diff[:2]))
-    # 一覧は同じ音を重ねない。P で持ち帰った音がエリート（既に残した音と同じ）だった
-    # ときだけ、N より1件少なくなる。これは出てくる音の違いで、画面の違いではない
+    # 一覧は同じ音を重ねない。選んだ・持ち帰った音が既に残した音と同じだった分だけ、件数が変わる。
+    # これは出てくる音（エリート・並べ替えの結果）の違いで、画面の違いではない
     strip = lambda hs: [h.split(" ", 1)[1] for h in hs]  # noqa: E731
     extra = len(n["history"]) - len(p["history"])
     expect_extra = int(p["dup"]) - int(n["dup"])
     check("残した音の一覧は、同じ音を重ねない分を除いて同じ",
-          extra == expect_extra and set(strip(p["history"])) <= set(strip(n["history"])),
+          extra == expect_extra
+          and len(set(strip(p["history"])) ^ set(strip(n["history"]))) <= p["dup"] + n["dup"],
           f"P 重複={p['dup']} N 重複={n['dup']} / {p['history']} / {n['history']}")
     check("一覧の表示名に専門用語がない",
           not any(w in h for h in p["history"] for w in FORBIDDEN), str(p["history"][:3]))
@@ -145,6 +154,20 @@ def main() -> int:
     for s in p["status"]:
         print("       ・" + s)
     print("     残した音:", " / ".join(p["history"]))
+
+    print("\n[3b] 右の最初の6個は並べ替える（左で選んだ音が必ず1番目に来ないように）")
+    for cond in ("P", "N"):
+        _, c, itf = make(tempfile.mkdtemp(), cond)
+        pos = []
+        for _ in range(8):
+            c.generate_left()
+            c.start_right(0)
+            inits = [g.metadata.get("initialization") for g, _ in itf.current_results]
+            pos.append(inits.index("base_kept") if inits.count("base_kept") == 1 else None)
+        check(f"{cond}: 左で選んだ音は右に1つだけ、位置は毎回同じではない",
+              None not in pos and len(set(pos)) > 1, str(pos))
+        check(f"{cond}: 並べ替えたことをセッションに残す",
+              itf.session_meta.get("shuffle_initial") is True and itf.session_meta.get("ui") == "study_v2")
 
     print("\n[4] 違いはログにだけ残る")
     logs = {k: json.load(open(os.path.join(v["tmp"], "interaction_log.json"), encoding="utf-8"))

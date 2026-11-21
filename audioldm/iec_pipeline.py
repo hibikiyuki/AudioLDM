@@ -1598,6 +1598,11 @@ class AudioLDM_IEC:
             g.generation = self.population.generation_number
             genotypes.append(g)
 
+        # 実験用の画面（study_ui）は並べ替える。並べ替えないと、出発点そのまま（base_kept）が
+        # 必ず1番目に来る。デモ画面は従来どおり（shuffle_initial を立てない）
+        if getattr(self, "shuffle_initial", False):
+            self._rng_shuffle(genotypes)
+
         self.population.current_generation = genotypes
         self.population.history.append([g.clone() for g in genotypes])
 

@@ -78,6 +78,18 @@ ok(len(ids) == len(set(ids)), "質問の id が重複していない")
 words = ("進化", "提案", "選択非反映", "テキスト手打ち", "IEC", "c*", "N ", "P ")
 txt = json.dumps(items, ensure_ascii=False)
 ok(not any(w in txt for w in words), "参加者に見せる文に、条件名・専門用語が出ない")
+age = next(it for it in items["pre"]["items"] if it["id"] == "age")
+ok(age["type"] == "number", "年齢は数字で聞く")
+ok("個人が特定できない" in items["pre"]["intro"], "事前アンケートの冒頭に、データの扱いの前置きがある")
+
+print("[4] 数字の質問")
+import gradio as gr  # noqa: E402
+with gr.Blocks():
+    sec = ss.Section({"items": [age]})
+    sec.build()
+ok(sec.collect([25])[0] == {"age": 25} and not sec.collect([25])[1], "25 は通る")
+ok(sec.collect([None])[1] == ["age"], "空欄は未回答")
+ok(sec.collect([5])[1] and "15〜99" in sec.collect([5])[1][0], "範囲の外は通さない")
 
 print()
 print("✅ 全て成功" if not fails else f"❌ {fails} 件失敗")
