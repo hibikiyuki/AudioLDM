@@ -13,6 +13,7 @@ AudioLDM は英語プロンプトを受け取るが、ユーザスタディの�
   - "gas"    : Google Apps Script のウェブアプリを翻訳プロキシとして使う
                （**ユーザスタディ推奨**。API キーが要らない）。
                環境変数 `GAS_TRANSLATE_URL` か `--gas_translate_url` で URL を渡す。
+               どちらも無ければ `local/gas_url.txt`（git に入らない）を読む。
   - "google" : Google Cloud Translation API v2（API キーが必要）。
                環境変数 `GOOGLE_TRANSLATE_API_KEY` が必要。ネットワークが必要。
                逆翻訳（en→ja）にも対応するので、英語が読めない被験者でも訳の妥当性を確認できる。
@@ -32,12 +33,28 @@ AudioLDM は英語プロンプトを受け取るが、ユーザスタディの�
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Optional, Tuple
 
 MARIAN_MODEL = "Helsinki-NLP/opus-mt-ja-en"
 
 # ひらがな・カタカナ・漢字のいずれかを含むか
 _JA_RE = re.compile(r"[぀-ヿ㐀-䶿一-鿿]")
+
+
+# GAS の URL を置いておくファイル。local/ は git に入らないので、URL がコミットされない
+GAS_URL_FILE = Path(__file__).resolve().parent.parent / "local" / "gas_url.txt"
+
+
+def read_gas_url_file(path: Path = GAS_URL_FILE) -> Optional[str]:
+    """local/gas_url.txt の1行目を読む。無ければ None。"""
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.lstrip().startswith("#"):
+                return line.strip()
+    except OSError:
+        pass
+    return None
 
 
 def looks_japanese(text: str) -> bool:
@@ -199,7 +216,8 @@ class GASTranslator(Translator):
     Cloud Translation API のキーを取らずに Google 翻訳を使えるため、
     ユーザスタディの規模ではこちらで十分。
 
-    URL は引数 `url`、無ければ環境変数 `GAS_TRANSLATE_URL` から読む。
+    URL は引数 `url`、無ければ環境変数 `GAS_TRANSLATE_URL`、それも無ければ
+    `local/gas_url.txt`（git に入らない）から読む。
 
     **POST を既定にする理由**：GAS の `doGet` 実装でクエリパラメータに
     `decodeURIComponent()` をかけていると二重デコードになり、`%` を含む入力
@@ -218,7 +236,7 @@ class GASTranslator(Translator):
                  method: str = "post"):
         import os
 
-        self.url = url or os.environ.get("GAS_TRANSLATE_URL")
+        self.url = url or os.environ.get("GAS_TRANSLATE_URL") or read_gas_url_file()
         self.timeout = timeout
         self.method = method.lower()
         self._cache: dict = {}

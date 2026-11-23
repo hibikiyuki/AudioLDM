@@ -81,6 +81,10 @@ ok(not any(w in txt for w in words), "参加者に見せる文に、条件名・
 age = next(it for it in items["pre"]["items"] if it["id"] == "age")
 ok(age["type"] == "number", "年齢は数字で聞く")
 ok("個人が特定できない" in items["pre"]["intro"], "事前アンケートの冒頭に、データの扱いの前置きがある")
+pre = {it["id"]: it for it in items["pre"]["items"]}
+ok("prompt_ai" in pre, "文章で AI に指示する経験を聞く（T の得手不得手の説明に使う）")
+ok("今も続けている" in pre["instrument"]["options"], "楽器・歌は、今も続けているかを分ける")
+ok(len(pre["listen_freq"]["options"]) == 4, "聴く頻度は、毎日聴く人を時間で分ける")
 
 print("[4] 数字の質問")
 import gradio as gr  # noqa: E402

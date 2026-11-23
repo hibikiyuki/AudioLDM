@@ -26,7 +26,7 @@ pre:
     - id: instrument
       type: choice
       text: 楽器の演奏や歌の経験はありますか
-      options: [なし, 1年未満, 1〜3年, 3年以上]
+      options: [なし, 過去に少し, 過去に3年以上, 今も続けている]
     - id: dtm
       type: choice
       text: 作曲や DTM（パソコンでの音楽制作）の経験はありますか
@@ -35,10 +35,14 @@ pre:
       type: choice
       text: 音楽を生成する AI（Suno など）を使ったことはありますか
       options: [ない, 1〜2回, 何度もある]
+    - id: prompt_ai
+      type: choice
+      text: 文章や画像を作る AI（ChatGPT など）に、指示を書いて使ったことはありますか
+      options: [ない, 数回, よく使う]
     - id: listen_freq
       type: choice
       text: 普段、音楽をどのくらい聴きますか
-      options: [ほとんど聴かない, 週に数回, ほぼ毎日]
+      options: [ほとんど聴かない, 週に数回, 毎日1時間未満, 毎日1時間以上]
     - id: search_by_words
       type: likert
       text: 普段、音楽を探すとき、言葉（曲名・ジャンル・雰囲気）で検索することが多いですか

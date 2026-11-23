@@ -71,7 +71,8 @@ def main() -> int:
         blocks = list(demo.blocks.values())
         bad = sorted({type(b).__name__ for b in blocks if isinstance(b, NOT_ALLOWED_TYPES)})
         check(f"{cond}: 設定を変える部品がない", not bad, str(bad))
-        textboxes = [b for b in blocks if isinstance(b, gr.Textbox)]
+        # visible=False の欄（「決めた」をブラウザに伝える印）は参加者に見えないので数えない
+        textboxes = [b for b in blocks if isinstance(b, gr.Textbox) and b.visible is not False]
         check(f"{cond}: 入力欄は T の「欲しい音」だけ",
               len(textboxes) == (1 if cond == "T" else 0), str([t.label for t in textboxes]))
         radios = [b for b in blocks if isinstance(b, gr.Radio)]
@@ -233,7 +234,7 @@ def main() -> int:
           len(fp) == 1 and fp[0]["round"] == 1 and fp[0]["audio_path"] == first_paths[4], str(fp))
     from summarize_study_logs import first_pick as _fp  # noqa: E402
     check("集計で T の最初の音が引ける", _fp(log)[0] == first_paths[4])
-    ph = [b.placeholder for b in demo.blocks.values() if isinstance(b, gr.Textbox)]
+    ph = [b.placeholder for b in demo.blocks.values() if isinstance(b, gr.Textbox) and b.visible is not False]
     check("入力欄に例文を出さない", ph == ["ここに書いてください"], str(ph))
 
     print("\n[6c] 最低時間（最初の操作から決められるまで）")

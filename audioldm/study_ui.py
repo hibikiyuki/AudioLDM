@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
@@ -34,7 +35,10 @@ from audioldm.stage_follow import FOLLOW_HEAD
 # study_v3（2026-11-21）：T は最初の生成の6個から1つ ★ を付けるまで生成し直せない（T の「最初の音」）。
 #   最低時間（min_search_seconds）までは「これに決める」を受け付けない。入力欄の例文をなくす
 # study_v4（2026-11-21）：上限（limit_seconds）を過ぎたら、画面の下に帯で知らせる（打ち切りはしない）
-UI_VERSION = "study_v4"
+# study_v5（2026-11-23）：音を作るボタンは、押した瞬間に「音を作っています」を全面に出す。
+#   「これに決める」が受け付けられたら、すぐに「次の画面を準備しています」を出す
+#   （押せたのかどうか分からない、という自己試行の指摘）
+UI_VERSION = "study_v5"
 
 # 第2段階の設定（デモ画面の既定値と同じ。参加者には見せない）
 #   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4
@@ -100,6 +104,8 @@ MSG = {
     "decided": "{label} に決めました。そのままお待ちください。",
     "already_decided": "もう決めてあります。そのままお待ちください。",
     "error": "うまく生成できませんでした。実験者に声をかけてください。",
+    "busy": "音を作っています。少しお待ちください。",
+    "busy_decide": "受け付けています。",
 }
 
 HISTORY_MARK = {"selected": "", "returned": "", "star": "★"}
@@ -449,6 +455,85 @@ footer { display: none !important; }
 .time-up p { margin: 0 !important; font-size: 17px; font-weight: 600; }
 """
 
+# 押した瞬間に出す「作っています」（全面。二度押しも防ぐ）。
+# サーバーの返事を待たずにブラウザだけで出し、処理が終わったら消す。
+# 万一消す合図が届かなくても、2 分で自分で消える
+BUSY_HEAD = """
+<style>
+#study-busy {
+  position: fixed; inset: 0; z-index: 9000; display: none;
+  align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, 0.55); cursor: wait;
+}
+#study-busy span {
+  padding: 18px 28px; border-radius: 10px; font-size: 20px; font-weight: 600;
+  background: #fff; color: #222; border: 2px solid #2f6db5;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.15);
+  font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", "Meiryo", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  #study-busy { background: rgba(0, 0, 0, 0.45); }
+  #study-busy span { background: #1e1e1e; color: #eee; }
+}
+</style>
+<script>
+(() => {
+  let timer = null;
+  const box = () => {
+    let el = document.getElementById("study-busy");
+    if (!el && document.body) {
+      el = document.createElement("div");
+      el.id = "study-busy";
+      el.appendChild(document.createElement("span"));
+      document.body.appendChild(el);
+    }
+    return el;
+  };
+  window.studyBusy = (msg) => {
+    const el = box();
+    if (!el) return;
+    el.firstChild.textContent = msg;
+    el.style.display = "flex";
+    clearTimeout(timer);
+    timer = setTimeout(() => { el.style.display = "none"; }, 120000);
+  };
+  window.studyIdle = () => {
+    const el = document.getElementById("study-busy");
+    if (el) el.style.display = "none";
+    clearTimeout(timer);
+  };
+})();
+</script>
+"""
+
+
+def _busy_click(trigger, fn, inputs, outputs, msg: str = MSG["busy"]):
+    """押した瞬間に「作っています」を出し、処理が終わったら消す。
+    trigger は btn.click や textbox.submit（イベントを登録する関数）。"""
+    # js は本来の処理の前にブラウザで動き、入力をそのまま返す（Gradio 4.44 では、ブラウザだけの
+    # イベント（fn=None）の後ろに .then でつないだ処理は呼ばれないので、この形にする）
+    show = (f"(...args) => {{ window.studyBusy({json.dumps(msg, ensure_ascii=False)}); "
+            f"return args.length === 1 ? args[0] : args; }}")
+    return (trigger(fn, inputs=inputs, outputs=outputs, js=show)
+            .then(None, None, None, js="() => window.studyIdle()", queue=False, show_progress="hidden"))
+
+
+def _wire_decide(ctrl: "StudyController", decide_btn, history_radio, status, text_mode: bool) -> None:
+    """「これに決める」。受け付けられたら、サーバーが止まるのを待たずに「次の画面を準備しています」を出す。
+    断られたとき（まだ早い・選んでいない）は出さない。"""
+    flag = gr.Textbox(value="", visible=False)
+
+    def _fn(choice):
+        msg = ctrl.decide(choice, text_mode=text_mode)
+        return _status(msg), ("1" if ctrl.decided else "")
+
+    # ブラウザだけの処理の後ろにさらにつなぐと呼ばれないので、消すのと次の画面の知らせを1つにまとめる
+    show = (f"(c) => {{ window.studyBusy({json.dumps(MSG['busy_decide'], ensure_ascii=False)}); return c; }}")
+    decide_btn.click(_fn, inputs=[history_radio], outputs=[status, flag], js=show).then(
+        None, [flag], None, queue=False, show_progress="hidden",
+        js="(f) => { window.studyIdle(); if (f === '1' && window.stageFollowWait) window.stageFollowWait(); }")
+
+
 STUDY_THEME = gr.themes.Base(
     primary_hue=gr.themes.colors.blue,
     neutral_hue=gr.themes.colors.gray,
@@ -531,7 +616,7 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
     K, POP = ctrl.n_candidates, population_size
 
     with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
-                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD) as demo:
+                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD + BUSY_HEAD) as demo:
         _header(method_label, task_keyword, MSG["two_axis_intro"])
         status = gr.Markdown(MSG["left_ready"], elem_classes=["status-line"])
         left_sel = gr.State(-1)
@@ -633,13 +718,14 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
             ctrl.log_restart_confirm("no")
             return keep(MSG["restart_cancel"])
 
-        gen_btn.click(on_gen, inputs=[], outputs=ALL)
-        yes_btn.click(on_yes, inputs=[], outputs=ALL)
+        _busy_click(gen_btn.click, on_gen, [], ALL)
+        _busy_click(yes_btn.click, on_yes, [], ALL)
         no_btn.click(on_no, inputs=[], outputs=ALL)
-        start_btn.click(act(lambda s: ctrl.start_right(s if s is not None and s >= 0 else None), True),
-                        inputs=[left_sel], outputs=ALL)
-        next_btn.click(act(lambda s: ctrl.next_right(s or []), True), inputs=[right_sel], outputs=ALL)
-        back_btn.click(act(lambda s: ctrl.back_left(s or []), True), inputs=[right_sel], outputs=ALL)
+        _busy_click(start_btn.click,
+                    act(lambda s: ctrl.start_right(s if s is not None and s >= 0 else None), True),
+                    [left_sel], ALL)
+        _busy_click(next_btn.click, act(lambda s: ctrl.next_right(s or []), True), [right_sel], ALL)
+        _busy_click(back_btn.click, act(lambda s: ctrl.back_left(s or []), True), [right_sel], ALL)
 
         # ---------- 選ぶ（左は1つ、右はいくつでも） ----------
         def pick_left(idx):
@@ -676,8 +762,7 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
             s.click(star("right", i), inputs=[], outputs=[status, history_radio])
         history_radio.change(lambda c: gr.update(value=ctrl.history_path(c)),
                              inputs=[history_radio], outputs=[preview])
-        decide_btn.click(lambda c: _status(ctrl.decide(c, text_mode=False)),
-                         inputs=[history_radio], outputs=[status])
+        _wire_decide(ctrl, decide_btn, history_radio, status, text_mode=False)
 
         # ---------- 再生の記録 ----------
         for i, a in enumerate(l_audios):
@@ -695,7 +780,7 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
                       method_label: Optional[str], task_keyword: Optional[str]) -> gr.Blocks:
     POP = population_size
     with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
-                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD) as demo:
+                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD + BUSY_HEAD) as demo:
         _header(method_label, task_keyword, MSG["text_intro"].format(n=POP))
         status = gr.Markdown(MSG["text_ready"], elem_classes=["status-line"])
 
@@ -730,8 +815,8 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
                   for j in range(POP)]
             return cs + au + [_status(msg), gr.update(value=ctrl.translation_note)]
 
-        gen_btn.click(do_gen, inputs=[prompt_box], outputs=OUT)
-        prompt_box.submit(do_gen, inputs=[prompt_box], outputs=OUT)
+        _busy_click(gen_btn.click, do_gen, [prompt_box], OUT)
+        _busy_click(prompt_box.submit, do_gen, [prompt_box], OUT)
 
         def star(i):
             def _fn():
@@ -742,8 +827,7 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
             s.click(star(i), inputs=[], outputs=[status, history_radio])
         history_radio.change(lambda c: gr.update(value=ctrl.history_path(c)),
                              inputs=[history_radio], outputs=[preview])
-        decide_btn.click(lambda c: _status(ctrl.decide(c, text_mode=True)),
-                         inputs=[history_radio], outputs=[status])
+        _wire_decide(ctrl, decide_btn, history_radio, status, text_mode=True)
 
         for i, a in enumerate(audios):
             _wire_play(ctrl, a, "text", i)

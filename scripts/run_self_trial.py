@@ -16,7 +16,8 @@
       next  … いまの段階を打ち切って次へ（決められないまま時間が過ぎた、アンケートを飛ばす など）
       quit  … 中断する（Ctrl+C でも同じ）。続きは --resume で再開できる
   - どこまで終わったかを <参加者>/progress.json に残す。途中で落ちても --resume で続きから
-  - 最低時間（--min_minutes、既定 3 分）までは、画面が「これに決める」を受け付けない（3方法で同じ）
+  - 最低時間（--min_minutes、既定 0.5 分＝30 秒）までは、画面が「これに決める」を受け付けない（3方法で同じ）。
+    6 個を一通り聴かずに決めるのを防ぐだけ（2026-11-23：3 分では、余った時間が引き直しに使われるだけだった）
   - 上限（--minutes）を過ぎたら、画面の下に「時間になりました」の帯を出す（打ち切りはしない）。
     ターミナルにも、上限の 1 分前と上限で知らせる（時間は参加者が最初に操作したときから測る）
   - 試行の後に check_session_log.py で保存データを点検する
@@ -26,7 +27,8 @@
 --notes を付けると、試行ごとに実験者のふりかえりの問いを聞く（自己試行用。参加者がいるときは付けない）。
 
 使用例:
-  export GAS_TRANSLATE_URL=...   # T 条件の翻訳に必要
+  # T 条件の翻訳に GAS の URL が要る。local/gas_url.txt に1行で書いておけば毎回の export は要らない
+  # （export GAS_TRANSLATE_URL=... や --gas_url を渡せば、そちらが優先）
 
   # 本番と同じ形（点検 → 事前アンケート → 練習 → 6試行 → 全体）
   python scripts/run_self_trial.py --order NTP --participant_id PILOT01 --output_dir ./output/iec_pilot --practice
@@ -145,6 +147,24 @@ class Commands:
 
 
 # ---------------------------------------------------------------- 起動・停止
+
+def fmt_minutes(m: float) -> str:
+    """0.5 → 「30秒」、3 → 「3分」、1.5 → 「1分30秒」。"""
+    sec = int(round(m * 60))
+    mm, ss = divmod(sec, 60)
+    return (f"{mm}分" if mm else "") + (f"{ss}秒" if ss or not mm else "")
+
+
+def read_gas_url_file() -> str | None:
+    """local/gas_url.txt（git に入らない）の最初の行を読む。audioldm.translate.read_gas_url_file と同じ。
+    ここで audioldm を import すると起動が重くなるので、同じことを書いておく。"""
+    try:
+        for line in (ROOT / "local" / "gas_url.txt").read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.lstrip().startswith("#"):
+                return line.strip()
+    except OSError:
+        pass
+    return None
 
 def build_command(cond: str, keyword: str, label: str, args, pid: str | None = None,
                   min_minutes: float | None = None, limit_minutes: float | None = None) -> list[str]:
@@ -338,7 +358,7 @@ def preflight(args, plan: list[tuple], survey: bool, env: dict) -> bool:
 
     if any(p[4] == "T" for p in plan):
         if not args.gas_url:
-            say("❌", "T の翻訳：GAS の URL がありません（export GAS_TRANSLATE_URL=... か --gas_url）")
+            say("❌", "T の翻訳：GAS の URL がありません（local/gas_url.txt に書くか、export GAS_TRANSLATE_URL=...）")
         else:
             sys.path.insert(0, str(ROOT))
             try:
@@ -402,7 +422,7 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
                   + ("画面の下に知らせを出しました。決まらなければ声をかける" if show_limit
                      else "「残した音」から1つ決めてもらう"))]
         if 0 < min_minutes < minutes:
-            marks.append((min_minutes * 60, f"{min_minutes:g}分たちました（ここから決められます）"))
+            marks.append((min_minutes * 60, f"{fmt_minutes(min_minutes)}たちました（ここから決められます）"))
         marks.sort()
         while True:
             if proc.poll() is not None:
@@ -514,7 +534,7 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--anchor_follow", type=float, default=0.6)
     ap.add_argument("--minutes", type=float, default=5.0, help="1 試行の上限（知らせるだけ。打ち切りは実験者）")
-    ap.add_argument("--min_minutes", type=float, default=3.0,
+    ap.add_argument("--min_minutes", type=float, default=0.5,
                     help="最低時間。最初の操作からこの時間までは「これに決める」を受け付けない（練習にはかけない）")
     ap.add_argument("--no_survey", action="store_true", help="アンケートを開かない")
     ap.add_argument("--practice", action="store_true",
@@ -526,7 +546,8 @@ def main() -> int:
     ap.add_argument("--resume", action="store_true", help="前回止まったところから続ける（progress.json を読む）")
     ap.add_argument("--notes", action="store_true", help="試行ごとに実験者のふりかえりを聞く（自己試行用）")
     ap.add_argument("--check", action="store_true", help="点検だけして終わる")
-    ap.add_argument("--gas_url", default=os.environ.get("GAS_TRANSLATE_URL"))
+    ap.add_argument("--gas_url", default=os.environ.get("GAS_TRANSLATE_URL") or read_gas_url_file(),
+                    help="未指定なら環境変数 GAS_TRANSLATE_URL、それも無ければ local/gas_url.txt")
     ap.add_argument("--startup_timeout", type=float, default=600.0, help="モデル読み込みの待ち時間（秒）")
     ap.add_argument("--dry_run", action="store_true", help="起動コマンドを表示するだけ")
     args = ap.parse_args()
@@ -546,7 +567,7 @@ def main() -> int:
 
     print(f"参加者ID：{args.participant_id}　保存先：{args.output_dir}/{args.participant_id}/")
     print(f"方法の順番：{order}（方法1＝{order[0]}、方法2＝{order[1]}、方法3＝{order[2]}）"
-          f"　最低 {args.min_minutes:g} 分・上限 {args.minutes:g} 分")
+          f"　最低 {fmt_minutes(args.min_minutes)}・上限 {fmt_minutes(args.minutes)}")
     for k, b, kw, label, cond in plan:
         print(f"  試行{k}：{label}（{cond} {COND_NAME[cond]}）　お題「{kw}」")
     print(f"  アンケート：{'あり（試行の合間に同じポートで開く）' if survey else 'なし'}")
