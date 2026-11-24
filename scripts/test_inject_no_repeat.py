@@ -70,6 +70,27 @@ def main() -> int:
         seen += injected(itf)
     check("P でも同じ説明文を2度注入しない", len(seen) == len(set(seen)), str(len(seen)))
 
+    # 2026-11-24：同じ世代で、変異と注入（または変異どうし）が同じ説明文を引いていた
+    print("\n[P] 1世代の中で、変異・注入の説明文が重ならない（代用プール 50 件、20世代）")
+    itf = start(tempfile.mkdtemp(), feedback=True, follow=0.6)
+    dup_gens, n_mut = 0, 0
+    for g in range(20):
+        itf.evolve_generation([g % 6], 0.0, 0.0, 1, p_mut=0.7, mutation_mu_min=0.4,
+                              mutation_mu_max=0.5, random_sample_count=2, x_T_mode="shared",
+                              progress=NOOP)
+        drawn = []
+        for ind in itf.iec_system.population.current_generation:
+            md = ind.metadata
+            if md.get("elite"):
+                continue
+            if md.get("pool_prompt"):
+                drawn.append(md["pool_prompt"]); n_mut += 1
+            elif md.get("operation") == "random_sample":
+                drawn.append(md["rand_prompt"])
+        dup_gens += len(drawn) != len(set(drawn))
+    check("どの世代でも、変異・注入で引いた説明文がすべて違う", dup_gens == 0 and n_mut > 0,
+          f"重なった世代 {dup_gens}/20、変異 {n_mut} 体")
+
     print("\n[引き直し] 新しい出発点で記録が消える")
     sysm = itf.iec_system
     before = len(sysm._injected_prompts)

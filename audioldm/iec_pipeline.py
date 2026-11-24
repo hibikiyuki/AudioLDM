@@ -1941,6 +1941,17 @@ class AudioLDM_IEC:
         mutate_flags = [True] * n_mutate + [False] * (crossover_slots - n_mutate)
         self._rng_shuffle(mutate_flags)
 
+        # この世代でプールから引いた説明文。変異どうし・変異と注入で同じ説明文を引かない
+        # （同じ方向を向く候補が2つ並び、1枠が無駄になる。試聴で 24 世代中 2 回起きていた。2026-11-24）
+        drawn_this_gen: List[str] = [prompt]
+
+        def _draw_mutation_prompt() -> str:
+            p = self._sample_pool_prompts(
+                1, exclude=list(drawn_this_gen), weighted=weighted_b2,
+                ref_embedding=c_base, pool=prompt_pool)[0]
+            drawn_this_gen.append(p)
+            return p
+
         # 外挿の起点になる非選択個体（利用者がチェックしなかった全個体）
         if crossover_type not in ("interpolate", "extrapolate"):
             raise ValueError(f"未知の crossover_type: {crossover_type}")
@@ -1978,9 +1989,7 @@ class AudioLDM_IEC:
                 }
                 child.metadata.update(extrap_meta)
                 if mutate_flags[slot_idx]:
-                    pool_prompt = self._sample_pool_prompts(
-                        1, exclude=[prompt], weighted=weighted_b2,
-                        ref_embedding=c_base, pool=prompt_pool)[0]
+                    pool_prompt = _draw_mutation_prompt()
                     c_pool = self._encode_text_single(pool_prompt)
                     mu = self._rng_uniform(*mutation_mu_range)
                     child = mutate_conditioning_micro_slerp(child, c_pool, mu=mu)
@@ -1995,9 +2004,7 @@ class AudioLDM_IEC:
             elif len(selected) == 1:
                 # 選択個体が1体の場合は Micro-SLERP のみ
                 # （プール側プロンプトの選択は seed に依存させない）
-                pool_prompt = self._sample_pool_prompts(
-                    1, exclude=[prompt], weighted=weighted_b2,
-                    ref_embedding=c_base, pool=prompt_pool)[0]
+                pool_prompt = _draw_mutation_prompt()
                 c_pool = self._encode_text_single(pool_prompt)
                 child = mutate_conditioning_micro_slerp(
                     selected[0],
@@ -2031,9 +2038,7 @@ class AudioLDM_IEC:
                 # p_mut に応じて固定数の個体に Micro-SLERP 変異を適用
                 if mutate_flags[slot_idx]:
                     # プール側プロンプトの選択は seed に依存させない
-                    pool_prompt = self._sample_pool_prompts(
-                    1, exclude=[prompt], weighted=weighted_b2,
-                    ref_embedding=c_base, pool=prompt_pool)[0]
+                    pool_prompt = _draw_mutation_prompt()
                     c_pool = self._encode_text_single(pool_prompt)
                     mu = self._rng_uniform(*mutation_mu_range)
                     child = mutate_conditioning_micro_slerp(child, c_pool, mu=mu)
@@ -2080,9 +2085,10 @@ class AudioLDM_IEC:
         # SLERP B-2 のプロンプト選択は seed に依存させない。
         # injection_band が設定されていれば c* との類似度帯で候補を絞る。
         # 同じ出発点の間に一度注入した説明文は引かない（c* が動かない N では、引けば
-        # 前に聴いたのとまったく同じ音がもう一度出るため。P・N 共通の規則）
+        # 前に聴いたのとまったく同じ音がもう一度出るため。P・N 共通の規則）。
+        # この世代の変異で引いた説明文も除く
         rs_prompts = self._sample_inject_prompts(
-            actual_b2, prompt, weighted=weighted_b2,
+            actual_b2, *drawn_this_gen, weighted=weighted_b2,
             ref_embedding=ref_embedding, pool=prompt_pool)
         for slot in range(actual_random):
             if slot < actual_b1:

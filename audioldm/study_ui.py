@@ -44,7 +44,8 @@ from audioldm.stage_follow import FOLLOW_HEAD
 # study_v7（2026-11-24）：変異を μ 0.4〜0.5 に下げる。μ が 0.5 を超えると、子は親より無作為な説明文の側に
 #   近くなり「選択よりランダムの寄与が大きい」ことになる。上限を 0.5 にしても、シミュレーションの P − N は
 #   ほぼ変わらず（+0.025、v6 は +0.028）、変異の1歩が注入（α 0.4）とそろう（scripts/sim_step_size.py の parity）。
-#   MusicLDM の試聴で、やりすぎ感が薄れたことを確かめた（listen_mutation_check.py --tag mu04_05）
+#   MusicLDM の試聴で、やりすぎ感が薄れたことを確かめた（listen_mutation_check.py --tag mu04_05）。
+#   あわせて、1世代の中で変異・注入が同じ説明文を引かないようにした（iec_pipeline.py、P・N 共通）
 UI_VERSION = "study_v7"
 
 # 第2段階の設定（参加者には見せない。μ はデモ画面の既定値とは違う）
