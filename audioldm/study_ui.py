@@ -38,16 +38,23 @@ from audioldm.stage_follow import FOLLOW_HEAD
 # study_v5（2026-11-23）：音を作るボタンは、押した瞬間に「音を作っています」を全面に出す。
 #   「これに決める」が受け付けられたら、すぐに「次の画面を準備しています」を出す
 #   （押せたのかどうか分からない、という自己試行の指摘）
-UI_VERSION = "study_v5"
+# study_v6（2026-11-23）：変異を μ 0.15〜0.35 から 0.5〜0.6 に強める。右の1歩が x_T の引き直しより小さく、
+#   音として動いていなかった（scripts/diagnose_audio_motion.py）。代理利用者シミュレーションで P − N が広がり
+#   （scripts/sim_step_size.py）、MusicLDM の試聴で面影が残ることを確かめた（scripts/listen_mutation_check.py）
+# study_v7（2026-11-24）：変異を μ 0.4〜0.5 に下げる。μ が 0.5 を超えると、子は親より無作為な説明文の側に
+#   近くなり「選択よりランダムの寄与が大きい」ことになる。上限を 0.5 にしても、シミュレーションの P − N は
+#   ほぼ変わらず（+0.025、v6 は +0.028）、変異の1歩が注入（α 0.4）とそろう（scripts/sim_step_size.py の parity）。
+#   MusicLDM の試聴で、やりすぎ感が薄れたことを確かめた（listen_mutation_check.py --tag mu04_05）
+UI_VERSION = "study_v7"
 
-# 第2段階の設定（デモ画面の既定値と同じ。参加者には見せない）
-#   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4
+# 第2段階の設定（参加者には見せない。μ はデモ画面の既定値とは違う）
+#   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4。変異は μ 0.4〜0.5（2026-11-24、study_v7）
 STUDY_EVOLVE = {
     "alpha": 0.4,
     "elite": 1,
     "p_mut": 0.7,
-    "mu_min": 0.15,
-    "mu_max": 0.35,
+    "mu_min": 0.4,
+    "mu_max": 0.5,
     "inject": 2,
     "weighted": True,
 }

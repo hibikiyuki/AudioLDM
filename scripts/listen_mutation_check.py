@@ -15,6 +15,9 @@
 使い方:
   python scripts/listen_mutation_check.py --starts 6            # 生成して測る
   python scripts/listen_mutation_check.py --serve               # 聴き比べの画面（http://localhost:8080/）
+  # 2026-11-24：比べる μ を指定し、別のフォルダに出す（前の結果を上書きしない）
+  python scripts/listen_mutation_check.py --settings 0.4-0.5,0.5-0.6 --tag mu04_05
+  python scripts/listen_mutation_check.py --tag mu04_05 --serve
 """
 from __future__ import annotations
 
@@ -54,6 +57,7 @@ def generate(n_starts: int, seed: int) -> dict:
     pop = ctrl.itf.iec_system.population
     rng = random.Random(seed)
     names = list(SETTINGS)
+    mu0 = (su.STUDY_EVOLVE["mu_min"], su.STUDY_EVOLVE["mu_max"])
     starts = []
     for s in range(n_starts):
         print(f"\n=== 出発点 {s + 1}/{n_starts} ===", flush=True)
@@ -76,11 +80,11 @@ def generate(n_starts: int, seed: int) -> dict:
                             "random_sample": "注入"}.get(md.get("operation") or md.get("initialization"), "?"))
             rows[name] = list(zip(list(ctrl.right_paths), ops))
             sel = ops.index("エリート")           # 次は、同じ音（エリート）を選び直す
-        su.STUDY_EVOLVE["mu_min"], su.STUDY_EVOLVE["mu_max"] = (0.15, 0.35)
+        su.STUDY_EVOLVE["mu_min"], su.STUDY_EVOLVE["mu_max"] = mu0
         ctrl.back_left([sel])                     # 同じ音を持ち帰り、x_T だけ引き直す
         rows["x_T だけ引き直し（基準）"] = [(p, "x_T") for p in ctrl.left_paths]
         starts.append({"parent": parent, "order": order, "rows": rows})
-    return {"starts": starts, "session": str(ctrl.itf.session_dir)}
+    return {"starts": starts, "session": str(ctrl.itf.session_dir), "settings": names}
 
 
 def measure(man: dict) -> list[str]:
@@ -109,15 +113,16 @@ def measure(man: dict) -> list[str]:
 def serve(man: dict, port: int) -> None:
     import gradio as gr
 
+    names = man.get("settings", list(SETTINGS))   # 行の名前は生成したときのもの
     with gr.Blocks(title="変異の聴き比べ") as demo:
-        gr.Markdown("# 変異の聴き比べ（μ 0.15〜0.35 と μ 0.5〜0.7）\n"
+        gr.Markdown(f"# 変異の聴き比べ（{' と '.join(names)}）\n"
                     "各出発点で、まず「選んだ音（親）」を聴き、そのあと各行の6個を聴いてください。"
                     "見るところ：親の面影が残っているか／変わりすぎて別物になっていないか／今の設定より「動いた」と感じるか。")
         for k, st in enumerate(man["starts"]):
             gr.Markdown(f"## 出発点 {k + 1}")
             gr.Audio(st["parent"], label="選んだ音（親）", interactive=False)
             # 行の順番も固定する（生成した順ではなく、今の設定 → 変異を強く → x_T だけ引き直し）
-            for name in list(SETTINGS) + ["x_T だけ引き直し（基準）"]:
+            for name in names + ["x_T だけ引き直し（基準）"]:
                 items = st["rows"][name]
                 gr.Markdown(f"**{name}**")
                 # 生まれ方の順にそろえる（外挿＋変異が、どの行でも左から同じ位置に来る）
@@ -134,7 +139,17 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=20261123)
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--settings", default=None, help="比べる μ の範囲。例 0.4-0.5,0.5-0.6（既定は 0.15〜0.35 と 0.5〜0.7）")
+    ap.add_argument("--tag", default=None, help="出力を output/listen_mutation_check/<tag>/ に分ける")
     args = ap.parse_args()
+    global OUT, SETTINGS
+    if args.tag:
+        OUT = OUT / args.tag
+    if args.settings:
+        SETTINGS = {}
+        for part in args.settings.split(","):
+            lo, hi = (float(x) for x in part.split("-"))
+            SETTINGS[f"μ {lo:g}〜{hi:g}"] = (lo, hi)
     OUT.mkdir(parents=True, exist_ok=True)
     mpath = OUT / "manifest.json"
     if args.serve:
@@ -143,7 +158,7 @@ def main() -> int:
     man = generate(args.starts, args.seed)
     mpath.write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
     lines = ["# 変異を強くした右の音の動き", "", f"出発点 {len(man['starts'])}、セッション {man['session']}",
-             "音の距離は CLAP 音声埋め込みの 1 − cos。参考：自己試行の x_T 引き直しは 0.165、今の右の1歩は 0.091。", ""]
+             "音の距離は CLAP 音声埋め込みの 1 − cos。参考：自己試行の x_T 引き直しは 0.137〜0.165。", ""]
     lines += measure(man)
     (OUT / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
