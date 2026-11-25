@@ -46,7 +46,13 @@ from audioldm.stage_follow import FOLLOW_HEAD
 #   ほぼ変わらず（+0.025、v6 は +0.028）、変異の1歩が注入（α 0.4）とそろう（scripts/sim_step_size.py の parity）。
 #   MusicLDM の試聴で、やりすぎ感が薄れたことを確かめた（listen_mutation_check.py --tag mu04_05）。
 #   あわせて、1世代の中で変異・注入が同じ説明文を引かないようにした（iec_pipeline.py、P・N 共通）
-UI_VERSION = "study_v7"
+# study_v8（2026-11-25）：操作の不親切を直す（P・N・T 共通）。
+#   再生：枠のどこを押しても再生・一時停止、数字キー 1〜6 でも鳴る。音量・速度・送り・時刻は出さない
+#   （速度を変えて聴かれると判断の条件がそろわない）。聴いた枠に「✓ 聴いた」、鳴っている枠を枠線で示す。
+#   選ぶ：左は「この音にする」（1つだけ）、右は「✓ 選んだ／押すと取り消し」。選ぶたびに状況欄で次の操作を示す。
+#   配置：説明文は教示に移し、画面は状況欄の1行だけ。「残した音」を右端の列に置き、1画面に収める。
+#   使っていない側（左右）を薄くする。「残した音」は押すとその場で鳴る
+UI_VERSION = "study_v8"
 
 # 第2段階の設定（参加者には見せない。μ はデモ画面の既定値とは違う）
 #   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4。変異は μ 0.4〜0.5（2026-11-24、study_v7）
@@ -68,12 +74,8 @@ def _noop_progress(*_args, **_kwargs) -> None:
 # ======================================================================
 # 画面の文言（P と N で共通。条件で変えてはいけない）
 # ======================================================================
+# 画面の説明文は教示（local/ユーザスタディ_教示_草案.md §3）で読み上げ、画面には「今やること」の1行だけを出す
 MSG = {
-    "two_axis_intro": (
-        "左で出発点を選び、右で気に入った音を選びながら次の候補を出していきます。"
-        "選んだ音は下の「残した音」に自動でたまります。"
-        "最後に、その中から1つを選んで「これに決める」を押してください。"
-    ),
     "left_ready": "「候補を出す」を押してください。",
     "left_shown": "左に候補を{n}個出しました。聴いて、気に入った音を1つ選び、「この音で右へ」を押してください。"
                   "ピンとくる音がなければ、「候補を出す」でもう一度出し直せます。",
@@ -84,19 +86,14 @@ MSG = {
     "right_need_one": "右で音を1つだけ選んでから押してください。",
     "right_none": "先に左で音を選び、「この音で右へ」を押してください。",
     "back_shown": "左に新しい候補を{n}個出しました。気に入った音を1つ選び、「この音で右へ」を押してください。",
-    "left_help": "気に入った音を1つ選んで「この音で右へ」。"
-                 "「候補を出す」を押すたびに、それまでと関係のない新しい候補が出ます。"
-                 "右で続けている探索はそこで終わります（残した音は消えません）。",
+    # 選ぶたびに出す（次に何を押せばよいか・取り消し方）
+    "left_picked": "左の {no} にしました。よければ「この音で右へ」を押してください（ほかの音を押すと選び直せます）。",
+    "right_picked": "右の {nos} を選んでいます。「次の候補を出す」で次へ進みます（もう一度押すと取り消せます）。",
+    "right_picked_none": "右で選んでいる音はありません。気に入った音を選んで「次の候補を出す」を押してください。",
     "restart_ask": "「候補を出す」を押すと、右の候補が消えて最初からやり直しになります。"
                    "左の下の確認から、どちらかを選んでください。",
     "restart_cancel": "やり直さずに、右の候補を残しました。このまま続けられます。",
-    "text_intro": (
-        "欲しい音を日本語で書いて「生成」を押すと、{n}個の音が出ます。"
-        "同じ文のまま生成し直しても（毎回ちがう音が出ます）、書き換えてもかまいません。"
-        "気に入った音は「★ 残す」で下の「残した音」にためられます。"
-        "最後に、その中から1つを選んで「これに決める」を押してください。"
-    ),
-    "text_ready": "欲しい音を書いて「生成」を押してください。",
+    "text_ready": "欲しい音を日本語で書いて「生成」を押してください。",
     "text_need_prompt": "欲しい音を書いてから「生成」を押してください。",
     "text_shown": "{n}個の音を出しました。",
     "text_shown_first": "{n}個の音を出しました。まず、この中でいちばん近いと思う音に「★ 残す」を付けてください。",
@@ -117,6 +114,16 @@ MSG = {
 }
 
 HISTORY_MARK = {"selected": "", "returned": "", "star": "★"}
+
+# 候補の枠の「選ぶ」ボタン（左は1つだけ、右はいくつでも。見た目の言葉で区別する）
+LEFT_PICK, LEFT_PICKED = "この音にする", "✓ この音にした"
+RIGHT_PICK, RIGHT_PICKED = "選ぶ", "✓ 選んだ\n押すと取り消し"
+HEARD_MARK = "✓ 聴いた"
+
+
+def cell_no_text(i: int, heard: bool = False) -> str:
+    """枠の番号（聴いた枠には印を付ける）。"""
+    return f"{i + 1}　{HEARD_MARK}" if heard else f"{i + 1}"
 
 
 # やり直しの確認（右へ進んだ後に「候補を出す」を押したとき）。
@@ -411,7 +418,7 @@ STUDY_CSS = """
     font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP",
                  "Yu Gothic", "Meiryo", sans-serif !important;
 }
-.gradio-container { max-width: 1280px !important; margin: 0 auto !important; }
+.gradio-container { max-width: 1560px !important; margin: 0 auto !important; }
 footer { display: none !important; }
 .study-head h2 { margin: 0 0 2px 0 !important; font-size: 20px !important; }
 .study-intro { color: var(--body-text-color-subdued); font-size: 14px; }
@@ -461,6 +468,81 @@ footer { display: none !important; }
     background: #fff4d6; border-top: 3px solid #e0a100; color: #3a2a00;
 }
 .time-up p { margin: 0 !important; font-size: 17px; font-weight: 600; }
+
+/* ---- 候補の枠（study_v8） ---- */
+/* 音の部品は「波形」と「再生ボタン」だけ。音量・速度・送り・時刻は出さない（速度を変えて聴かれると条件がそろわない） */
+.cell .control-wrapper, .cell .rewind, .cell .skip, .cell .timestamps, .cell .settings-wrapper,
+.history-audio .control-wrapper, .history-audio .rewind, .history-audio .skip { display: none !important; }
+.cell .controls, .history-audio .controls { justify-content: center !important; margin: 0 !important; }
+.cell .play-pause-wrapper { margin: 0 auto !important; }
+.cell .play-pause-button { transform: scale(1.25); }
+.cell .waveform-container { pointer-events: none; }        /* 波形を押しても位置を飛ばさない（枠全体で再生） */
+.cell .component-wrapper { padding: 2px 6px !important; }
+.cell .block { padding: 0 !important; }
+.cell { cursor: pointer; transition: box-shadow .15s, border-color .15s; }
+.cell[data-playing="1"] { border: 2px solid var(--study-accent) !important; box-shadow: 0 0 0 3px rgba(47, 109, 181, .25); }
+.cell-no p { color: var(--body-text-color); }
+.cell button { white-space: pre-line !important; line-height: 1.15 !important; padding: 2px 4px !important; }
+.grid3x { display: grid !important; gap: 6px !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+/* 使っていない側（左右）を薄くする。押せなくはしない（やり直しは左の「候補を出す」から） */
+.panel-left, .panel-right { transition: opacity .2s; }
+body[data-study-active="right"] .panel-left, body[data-study-active="left"] .panel-right { opacity: .45; }
+body[data-study-active="right"] .panel-left:hover, body[data-study-active="left"] .panel-right:hover { opacity: .8; }
+.history-col { border: 1px solid var(--border-color-primary) !important; border-radius: 8px !important; padding: 10px !important; }
+.history-col .history-list { max-height: 280px; }
+.gradio-container > .main > .wrap > .contain > .column { gap: 8px !important; }
+.status-line { padding: 6px 12px !important; margin: 0 !important; }
+"""
+
+# 再生の操作（study_v8）：枠のどこを押しても再生・一時停止、数字キー 1〜6 でも鳴らす。
+# 鳴っている枠に印を付け、いま操作している側（左右）を body に書く（CSS が使っていない側を薄くする）。
+# 再生ボタンの状態は aria-label で読む（Gradio 4.44 は日本語の訳がなく、日本語のブラウザでも "Play"/"Pause"）
+PLAY_HEAD = """
+<script>
+(() => {
+  if (window.__studyPlayBound) return;
+  window.__studyPlayBound = true;
+  const shown = (el) => !!(el && el.offsetParent);
+  const playBtn = (cell) => cell.querySelector('.play-pause-button');
+  const isPlaying = (b) => {
+    const lab = (b && b.getAttribute('aria-label')) || '';
+    return /pause/i.test(lab) || lab === '暂停' || lab === 'Пауза';
+  };
+  const activeSide = () => document.body.dataset.studyActive || 'left';
+  // 枠のどこを押しても再生・一時停止（ボタンの上は、そのボタン自身の動き）
+  document.addEventListener('click', (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const cell = t.closest('.cell');
+    if (!cell || t.closest('button')) return;
+    const b = playBtn(cell);
+    if (b) b.click();
+  });
+  // 数字キー：いま操作している側の n 番目の枠を鳴らす（文字を打っている間は使わない）
+  document.addEventListener('keydown', (ev) => {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
+    const t = ev.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    const n = parseInt(ev.key, 10);
+    if (!(n >= 1 && n <= 9)) return;
+    const scope = document.querySelector('.panel-main') || document.querySelector('.panel-' + activeSide()) || document;
+    const cell = [...scope.querySelectorAll('.cell')].filter(shown)[n - 1];
+    const b = cell && playBtn(cell);
+    if (b) { ev.preventDefault(); b.click(); }
+  });
+  setInterval(() => {
+    document.querySelectorAll('.cell').forEach((c) => {
+      const on = shown(c) && isPlaying(playBtn(c));
+      if ((c.dataset.playing === '1') !== on) c.dataset.playing = on ? '1' : '';
+    });
+    // 右に候補が出ていれば右、確認（やり直すか）が出ている間と右が空のときは左
+    const right = [...document.querySelectorAll('.panel-right .cell')].some(shown);
+    const confirm = [...document.querySelectorAll('.confirm-box')].some(shown);
+    const act = right && !confirm ? 'right' : 'left';
+    if (document.body.dataset.studyActive !== act) document.body.dataset.studyActive = act;
+  }, 200);
+})();
+</script>
 """
 
 # 押した瞬間に出す「作っています」（全面。二度押しも防ぐ）。
@@ -557,21 +639,23 @@ def _audio() -> gr.Audio:
     )
 
 
-def _header(method_label: Optional[str], task_keyword: Optional[str], intro: str) -> None:
-    gr.Markdown(f"## {method_label or '音をさがす'}", elem_classes=["study-head"])
+def _header(method_label: Optional[str], task_keyword: Optional[str]) -> None:
+    """見出しとお題を1行に（縦を詰めて1画面に収める）。使い方の説明は教示で読み上げる。"""
+    head = method_label or "音をさがす"
     if task_keyword:
-        gr.Markdown(f"### お題：「{task_keyword}」", elem_classes=["task-banner"])
-    gr.Markdown(intro, elem_classes=["study-intro"])
+        head += f"　　お題：「{task_keyword}」"
+    gr.Markdown(f"### {head}", elem_classes=["task-banner"])
 
 
 def _history_area():
-    gr.Markdown("### 残した音", elem_classes=["panel-title"])
-    with gr.Row():
-        radio = gr.Radio(choices=[], label="新しい順", elem_classes=["history-list"], scale=1)
-        with gr.Column(scale=1):
-            preview = gr.Audio(label="試聴", type="filepath", interactive=False,
-                               show_download_button=False, show_share_button=False)
-            decide_btn = gr.Button("これに決める", variant="primary")
+    """右端の列。一覧で押した音はその場で鳴る（選んでから再生、の2手間をなくす）。"""
+    with gr.Column(scale=2, min_width=240, elem_classes=["history-col"]):
+        gr.Markdown("### 残した音", elem_classes=["panel-title"])
+        radio = gr.Radio(choices=[], label="新しい順（押すと鳴ります）", elem_classes=["history-list"])
+        preview = gr.Audio(label="いま選んでいる音", type="filepath", interactive=False, autoplay=True,
+                           show_download_button=False, show_share_button=False,
+                           elem_classes=["history-audio"])
+        decide_btn = gr.Button("これに決める", variant="primary")
     return radio, preview, decide_btn
 
 
@@ -600,19 +684,28 @@ PLAY_EVENTS = ("play", "pause", "stop")
 
 
 def _wire_play(ctrl: StudyController, audio: gr.Audio, side: str, index: Optional[int] = None,
-               choice_input=None) -> None:
-    """再生・一時停止・最後まで再生をログに残す。画面は変えない。
+               choice_input=None, mark=None) -> None:
+    """再生・一時停止・最後まで再生をログに残す。
 
+    mark（枠の番号の Markdown）を渡すと、再生を始めたときに「✓ 聴いた」を付ける。
+    候補が入れ替わると、描画し直すときに番号だけに戻す。
     queue=False：生成中でも待たされずにその場で記録する（生成の列に並ばない）。
     """
     for ev in PLAY_EVENTS:
         if choice_input is None:
-            fn = (lambda e=ev: ctrl.log_play(side, index, e))
+            if mark is not None and ev == "play":
+                def fn(e=ev):
+                    ctrl.log_play(side, index, e)
+                    return gr.update(value=cell_no_text(index, heard=True))
+                outputs = [mark]
+            else:
+                fn = (lambda e=ev: ctrl.log_play(side, index, e))
+                outputs = None
             inputs = []
         else:
             fn = (lambda c, e=ev: ctrl.log_play(side, None, e, choice=c))
-            inputs = [choice_input]
-        getattr(audio, ev)(fn, inputs=inputs, outputs=None, queue=False,
+            inputs, outputs = [choice_input], None
+        getattr(audio, ev)(fn, inputs=inputs, outputs=outputs, queue=False,
                            show_progress="hidden")
 
 
@@ -624,16 +717,28 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
     K, POP = ctrl.n_candidates, population_size
 
     with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
-                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD + BUSY_HEAD) as demo:
-        _header(method_label, task_keyword, MSG["two_axis_intro"])
+                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD + BUSY_HEAD + PLAY_HEAD) as demo:
+        _header(method_label, task_keyword)
         status = gr.Markdown(MSG["left_ready"], elem_classes=["status-line"])
         left_sel = gr.State(-1)
         right_sel = gr.State([])
 
+        def _cells(n, pick_label):
+            cells, audios, btns, stars, nos = [], [], [], [], []
+            with gr.Column(elem_classes=["grid3x"]):
+                for i in range(n):
+                    with gr.Group(elem_classes=["cell"], visible=False) as cell:
+                        no = gr.Markdown(cell_no_text(i), elem_classes=["cell-no"])
+                        a = _audio()
+                        with gr.Row():
+                            b = gr.Button(pick_label, size="sm", scale=2)
+                            s = gr.Button("★ 残す", size="sm", scale=1)
+                    cells.append(cell); audios.append(a); btns.append(b); stars.append(s); nos.append(no)
+            return cells, audios, btns, stars, nos
+
         with gr.Row(equal_height=False):
-            with gr.Column(scale=1, elem_classes=["panel"]):
+            with gr.Column(scale=5, min_width=420, elem_classes=["panel", "panel-left"]):
                 gr.Markdown("### ① 出発点を選ぶ", elem_classes=["panel-title"])
-                gr.Markdown(MSG["left_help"], elem_classes=["panel-help"])
                 gen_btn = gr.Button("候補を出す", variant="primary")
                 # 右へ進んだ後に押したときだけ出す確認（うっかり押して探索を失わないように）
                 with gr.Group(visible=False, elem_classes=["confirm-box"]) as confirm_box:
@@ -641,57 +746,41 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
                     with gr.Row():
                         no_btn = gr.Button(CONFIRM_NO, variant="primary", size="sm")
                         yes_btn = gr.Button(CONFIRM_YES, size="sm", elem_classes=["reset-btn"])
-                l_cells, l_audios, l_btns, l_stars = [], [], [], []
-                with gr.Column(elem_classes=["grid2"]):
-                    for i in range(K):
-                        with gr.Group(elem_classes=["cell"], visible=False) as cell:
-                            gr.Markdown(f"{i + 1}", elem_classes=["cell-no"])
-                            a = _audio()
-                            with gr.Row():
-                                b = gr.Button("選ぶ", size="sm", scale=2)
-                                s = gr.Button("★ 残す", size="sm", scale=1)
-                        l_cells.append(cell); l_audios.append(a); l_btns.append(b); l_stars.append(s)
+                l_cells, l_audios, l_btns, l_stars, l_nos = _cells(K, LEFT_PICK)
                 start_btn = gr.Button("この音で右へ →", variant="primary")
 
-            with gr.Column(scale=1, elem_classes=["panel"]):
+            with gr.Column(scale=5, min_width=420, elem_classes=["panel", "panel-right"]):
                 gr.Markdown("### ② 選んで次へ", elem_classes=["panel-title"])
-                gr.Markdown("気に入った音を選んで（いくつでも）「次の候補を出す」。"
-                            "左からやり直したいときは、音を1つ選んで「← 左に戻る」。",
-                            elem_classes=["panel-help"])
-                r_cells, r_audios, r_btns, r_stars = [], [], [], []
-                with gr.Column(elem_classes=["grid2"]):
-                    for i in range(POP):
-                        with gr.Group(elem_classes=["cell"], visible=False) as cell:
-                            gr.Markdown(f"{i + 1}", elem_classes=["cell-no"])
-                            a = _audio()
-                            with gr.Row():
-                                b = gr.Button("選ぶ", size="sm", scale=2)
-                                s = gr.Button("★ 残す", size="sm", scale=1)
-                        r_cells.append(cell); r_audios.append(a); r_btns.append(b); r_stars.append(s)
+                r_cells, r_audios, r_btns, r_stars, r_nos = _cells(POP, RIGHT_PICK)
                 with gr.Row():
                     next_btn = gr.Button("次の候補を出す", variant="primary", scale=2)
                     back_btn = gr.Button("← 左に戻る", scale=1)
 
-        history_radio, preview, decide_btn = _history_area()
+            history_radio, preview, decide_btn = _history_area()
         _time_up_banner(ctrl)
 
         # ---------- 描画 ----------
-        def _grid(paths, n, label_sel=None):
-            cells, audios, btns = [], [], []
+        shown_paths = {"left": [], "right": []}   # 前に描いた候補（入れ替わった側だけ「聴いた」を外す）
+
+        def _grid(side, paths, n, pick_label):
+            changed = list(paths) != shown_paths[side]
+            shown_paths[side] = list(paths)
+            cells, audios, btns, nos = [], [], [], []
             for j in range(n):
                 show = j < len(paths)
                 cells.append(gr.update(visible=show))
                 audios.append(gr.update(value=paths[j] if show else None))
-                btns.append(gr.update(value="選ぶ", variant="secondary"))
-            return cells, audios, btns
+                btns.append(gr.update(value=pick_label, variant="secondary"))
+                nos.append(gr.update(value=cell_no_text(j)) if changed else gr.update())
+            return cells, audios, btns, nos
 
-        ALL = (l_cells + l_audios + l_btns + r_cells + r_audios + r_btns
+        ALL = (l_cells + l_audios + l_btns + l_nos + r_cells + r_audios + r_btns + r_nos
                + [left_sel, right_sel, status, history_radio, confirm_box])
 
         def render(msg, ask=False):
-            lc, la, lb = _grid(ctrl.left_paths, K)
-            rc, ra, rb = _grid(ctrl.right_paths, POP)
-            return (lc + la + lb + rc + ra + rb
+            lc, la, lb, ln = _grid("left", ctrl.left_paths, K, LEFT_PICK)
+            rc, ra, rb, rn = _grid("right", ctrl.right_paths, POP, RIGHT_PICK)
+            return (lc + la + lb + ln + rc + ra + rb + rn
                     + [-1, [], _status(msg), gr.update(choices=ctrl.history_choices()),
                        gr.update(visible=ask)])
 
@@ -735,27 +824,29 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
         _busy_click(next_btn.click, act(lambda s: ctrl.next_right(s or []), True), [right_sel], ALL)
         _busy_click(back_btn.click, act(lambda s: ctrl.back_left(s or []), True), [right_sel], ALL)
 
-        # ---------- 選ぶ（左は1つ、右はいくつでも） ----------
+        # ---------- 選ぶ（左は1つ、右はいくつでも）。選ぶたびに、次に押すものを状況欄に出す ----------
         def pick_left(idx):
             def _fn():
-                return [gr.update(value="✓ 選んだ" if j == idx else "選ぶ",
+                return [gr.update(value=LEFT_PICKED if j == idx else LEFT_PICK,
                                   variant="primary" if j == idx else "secondary")
-                        for j in range(K)] + [idx]
+                        for j in range(K)] + [idx, _status(MSG["left_picked"].format(no=idx + 1))]
             return _fn
 
         def toggle_right(idx):
             def _fn(sel):
                 s = set(sel or [])
                 s.symmetric_difference_update({idx})
-                return [gr.update(value="✓ 選んだ" if j in s else "選ぶ",
+                msg = (MSG["right_picked"].format(nos="・".join(str(j + 1) for j in sorted(s))) if s
+                       else MSG["right_picked_none"])
+                return [gr.update(value=RIGHT_PICKED if j in s else RIGHT_PICK,
                                   variant="primary" if j in s else "secondary")
-                        for j in range(POP)] + [sorted(s)]
+                        for j in range(POP)] + [sorted(s), _status(msg)]
             return _fn
 
         for i, b in enumerate(l_btns):
-            b.click(pick_left(i), inputs=[], outputs=l_btns + [left_sel])
+            b.click(pick_left(i), inputs=[], outputs=l_btns + [left_sel, status])
         for i, b in enumerate(r_btns):
-            b.click(toggle_right(i), inputs=[right_sel], outputs=r_btns + [right_sel])
+            b.click(toggle_right(i), inputs=[right_sel], outputs=r_btns + [right_sel, status])
 
         # ---------- 残す・決める ----------
         def star(side, i):
@@ -772,11 +863,11 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
                              inputs=[history_radio], outputs=[preview])
         _wire_decide(ctrl, decide_btn, history_radio, status, text_mode=False)
 
-        # ---------- 再生の記録 ----------
+        # ---------- 再生の記録（再生を始めた枠に「聴いた」を付ける） ----------
         for i, a in enumerate(l_audios):
-            _wire_play(ctrl, a, "left", i)
+            _wire_play(ctrl, a, "left", i, mark=l_nos[i])
         for i, a in enumerate(r_audios):
-            _wire_play(ctrl, a, "right", i)
+            _wire_play(ctrl, a, "right", i, mark=r_nos[i])
         _wire_play(ctrl, preview, "history", choice_input=history_radio)
     return demo
 
@@ -788,40 +879,42 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
                       method_label: Optional[str], task_keyword: Optional[str]) -> gr.Blocks:
     POP = population_size
     with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
-                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD + BUSY_HEAD) as demo:
-        _header(method_label, task_keyword, MSG["text_intro"].format(n=POP))
+                   js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD + BUSY_HEAD + PLAY_HEAD) as demo:
+        _header(method_label, task_keyword)
         status = gr.Markdown(MSG["text_ready"], elem_classes=["status-line"])
 
-        with gr.Column(elem_classes=["panel"]):
-            with gr.Row():
-                prompt_box = gr.Textbox(
-                    label="欲しい音（日本語で書けます）", value="", scale=4,
-                    placeholder="ここに書いてください")
-                gen_btn = gr.Button("生成", variant="primary", scale=1)
-            translation = gr.Markdown("", elem_classes=["translation"])
-            cells, audios, stars = [], [], []
-            with gr.Column(elem_classes=["grid3"]):
-                for i in range(POP):
-                    with gr.Group(elem_classes=["cell"], visible=False) as cell:
-                        gr.Markdown(f"{i + 1}", elem_classes=["cell-no"])
-                        a = _audio()
-                        s = gr.Button("★ 残す", size="sm")
-                    cells.append(cell); audios.append(a); stars.append(s)
+        with gr.Row(equal_height=False):
+            with gr.Column(scale=10, min_width=420, elem_classes=["panel", "panel-main"]):
+                with gr.Row(equal_height=False):
+                    prompt_box = gr.Textbox(
+                        label="欲しい音（日本語で書けます）", value="", scale=4,
+                        placeholder="ここに書いてください")
+                    gen_btn = gr.Button("生成", variant="primary", scale=1)
+                translation = gr.Markdown("", elem_classes=["translation"])
+                cells, audios, stars, nos = [], [], [], []
+                with gr.Column(elem_classes=["grid3x"]):
+                    for i in range(POP):
+                        with gr.Group(elem_classes=["cell"], visible=False) as cell:
+                            no = gr.Markdown(cell_no_text(i), elem_classes=["cell-no"])
+                            a = _audio()
+                            s = gr.Button("★ 残す", size="sm")
+                        cells.append(cell); audios.append(a); stars.append(s); nos.append(no)
 
-        history_radio, preview, decide_btn = _history_area()
+            history_radio, preview, decide_btn = _history_area()
         _time_up_banner(ctrl)
 
-        OUT = cells + audios + [status, translation]
+        OUT = cells + audios + nos + [status, translation]
 
         def do_gen(prompt):
             before = tuple(ctrl.text_paths)
             msg = ctrl.generate_text(prompt)
             if tuple(ctrl.text_paths) == before:
-                return [gr.update()] * (2 * POP) + [_status(msg), gr.update()]
+                return [gr.update()] * (3 * POP) + [_status(msg), gr.update()]
             cs = [gr.update(visible=j < len(ctrl.text_paths)) for j in range(POP)]
             au = [gr.update(value=ctrl.text_paths[j] if j < len(ctrl.text_paths) else None)
                   for j in range(POP)]
-            return cs + au + [_status(msg), gr.update(value=ctrl.translation_note)]
+            ns = [gr.update(value=cell_no_text(j)) for j in range(POP)]   # 新しい音は「聴いた」を外す
+            return cs + au + ns + [_status(msg), gr.update(value=ctrl.translation_note)]
 
         _busy_click(gen_btn.click, do_gen, [prompt_box], OUT)
         _busy_click(prompt_box.submit, do_gen, [prompt_box], OUT)
@@ -838,7 +931,7 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
         _wire_decide(ctrl, decide_btn, history_radio, status, text_mode=True)
 
         for i, a in enumerate(audios):
-            _wire_play(ctrl, a, "text", i)
+            _wire_play(ctrl, a, "text", i, mark=nos[i])
         _wire_play(ctrl, preview, "history", choice_input=history_radio)
     return demo
 

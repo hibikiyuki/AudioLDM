@@ -55,20 +55,56 @@ def _load_follow_head() -> str:
 FOLLOW_HEAD = _load_follow_head()
 
 LIKERT = [str(i) for i in range(1, 8)]
+LIKERT_MID = "どちらでもない"
+# 2026-11-25（survey_v2）：1〜7 の下に両端と真ん中の言葉を出す／Q5 を「楽だったか」に向きをそろえる（Q5_ease）／
+# 試行の後は A・B の聴き比べを先に答え、次のページで最終音を聴きながら Q1〜 に答える／
+# 順位と評価が食い違ったら一度だけ確かめる／参加者の画面に実験者用の欄を出さない
+SURVEY_VERSION = "survey_v2"
+
+
+def likert_choices(low: str, high: str) -> list[tuple[str, str]]:
+    """1〜7 の選択肢。1・4・7 の下に言葉を添える（値は "1"〜"7" のまま）。"""
+    words = {1: low, 4: LIKERT_MID, 7: high}
+    return [(f"{i}\n{words[i]}" if i in words else str(i), str(i)) for i in range(1, 8)]
+
+
+def rank_score_conflicts(ranks: dict, scores: dict) -> list[tuple[str, str]]:
+    """順位が上なのに評価が低い組（a を b より上にしたのに、評価は a < b）。"""
+    out = []
+    for a in ranks:
+        for b in ranks:
+            ra, rb, sa, sb = ranks.get(a), ranks.get(b), scores.get(a), scores.get(b)
+            if None in (ra, rb, sa, sb):
+                continue
+            if ra < rb and sa < sb:
+                out.append((a, b))
+    return out
 DEFAULT_KEYWORDS = "元気の出る曲,しっとりする曲"
 BLOCK_LABELS = ["X", "Y", "Z"]
 DONE_MSG = "保存しました。次の画面に進みます。そのままお待ちください。"
+# 答えの食い違いを一度だけ確かめる（直させはしない。もう一度押せばそのまま進む）
+CONFLICT_AB_MSG = ("「どちらが近いか」の答えと、下の 1〜7 の大きさが逆になっています。"
+                   "このままでよければ、もう一度「次へ」を押してください。")
+CONFLICT_RANK_MSG = ("{a} を {b} より上の順位にしていますが、1〜7 では {b} のほうが高くなっています。"
+                     "このままでよければ、もう一度「回答を保存する」を押してください。")
 END_MSG = "## 以上で終わりです\nご協力ありがとうございました。実験者に声をかけてください。"
 
 CSS = """
-.gradio-container { max-width: 860px !important; margin: 0 auto !important;
+.gradio-container { max-width: 1060px !important; margin: 0 auto !important;
     font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", "Meiryo", sans-serif !important; }
 footer { display: none !important; }
-.likert .wrap { gap: 6px !important; }
-.likert label { min-width: 52px; justify-content: center; }
+/* 1〜7：7つを同じ幅で横に並べ、1・4・7 の下に言葉を出す */
+.likert .wrap { gap: 6px !important; display: flex !important; flex-wrap: nowrap !important; }
+.likert label { flex: 1 1 0 !important; min-width: 0 !important; justify-content: center !important;
+    flex-direction: column !important; text-align: center !important; padding: 6px 2px !important; }
+.likert label span { white-space: pre-line !important; font-size: 15px; line-height: 1.3; }
+.likert label input { margin: 0 0 4px 0 !important; }
 .q-head p { font-weight: 600; margin: 14px 0 0 0 !important; }
 .status-line { font-weight: 600; }
 .staff { border: 1px dashed #b0b0b0 !important; }
+/* 音は再生ボタンと波形だけ（速度を変えて聴かれると比べる条件がそろわない） */
+.control-wrapper, .rewind, .skip { display: none !important; }
+.controls { justify-content: center !important; }
 """
 
 
@@ -183,7 +219,7 @@ class Section:
         for it in self.items:
             t = it["type"]
             if t == "likert":
-                c = [gr.Radio(LIKERT, label=fill(it["text"]), info=f"1＝{it['low']}　……　7＝{it['high']}",
+                c = [gr.Radio(likert_choices(it["low"], it["high"]), label=fill(it["text"]),
                               elem_classes=["likert"])]
             elif t == "choice":
                 c = [gr.Radio(it["options"], label=fill(it["text"]))]
@@ -277,6 +313,7 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
     def save(stage: str, ctx: dict, answers: dict):
         survey_dir.mkdir(parents=True, exist_ok=True)
         rec = {"participant_id": pid, "stage": stage, "order": plan.order, "keywords": plan.keywords,
+               "survey_version": SURVEY_VERSION,
                "saved_at": datetime.now().isoformat(), **(ctx or {}), "answers": answers}
         (survey_dir / f"{stage}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
         with open(survey_dir / "survey_log.jsonl", "a", encoding="utf-8") as f:
@@ -297,10 +334,13 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
         return ans, ("未回答の質問があります：" + "、".join(miss)) if miss else None
 
     with gr.Blocks(title="アンケート", css=CSS, theme=gr.themes.Soft(), head=FOLLOW_HEAD) as demo:
-        with gr.Accordion("実験者用（参加者には見せない）", open=False, elem_classes=["staff"]):
+        # 実験者用の欄（条件名・聴き比べの割り当てが出る）。参加者に出す1段階だけの画面（only）では
+        # 欄ごと出さず、中身も空にする（閉じてあっても押せば開き、条件が見えてしまうため。2026-11-25）
+        with gr.Accordion("実験者用（参加者には見せない）", open=False, elem_classes=["staff"],
+                          visible=only is None):
             stage_sel = gr.Radio([(plan.label(s), s) for s in stages], value=stages[0], label="表示する段階",
                                  visible=only is None)
-            staff_md = gr.Markdown(head_note)
+            staff_md = gr.Markdown(head_note if only is None else "")
 
         cols: dict[str, gr.Column] = {}
         refresh = []   # 段階を表示するときに中身を作り直す関数と、その出力
@@ -324,10 +364,11 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
         # 各試行の後
         for stage in [s for s in stages if s.startswith("trial")]:
             k, b, kw, n, cond = plan.trial(int(stage[5:]))
+            # 2ページに分ける（2026-11-25）。1ページ目で A・B（最初の音と最終音、どちらがどちらかは伏せる）を
+            # 聴き比べて答え、2ページ目で最終音を聴きながら Q1〜 に答える。同じページに最終音を置くと、
+            # A・B のどちらが最終音か分かってしまう。A・B がないとき（同じ音など）は2ページ目だけ
             with gr.Column(visible=stage == stages[0]) as cols[stage]:
                 head = gr.Markdown()
-                sec = Section(items["condition"])
-                sec.build()
                 with gr.Group(visible=False) as ab_box:
                     gr.Markdown(f"### {items['ab']['title']}\n{items['ab']['intro']}")
                     with gr.Row():
@@ -335,9 +376,17 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
                         aud_b = gr.Audio(label="B", type="filepath", interactive=False, show_download_button=False)
                     ab = Section(items["ab"])
                     ab.build()
-                btn = gr.Button("回答を保存する", variant="primary")
-                status = gr.Markdown(elem_classes=["status-line"])
+                    ab_next = gr.Button("次へ", variant="primary")
+                    ab_status = gr.Markdown(elem_classes=["status-line"])
+                with gr.Group(visible=False) as cond_box:
+                    final_aud = gr.Audio(label="最終的に選んだ音", type="filepath", interactive=False,
+                                         show_download_button=False)
+                    sec = Section(items["condition"])
+                    sec.build()
+                    btn = gr.Button("回答を保存する", variant="primary")
+                    status = gr.Markdown(elem_classes=["status-line"])
                 ctx = gr.State({})
+                warned = gr.State(False)
 
             def show(k=k, b=b, kw=kw, n=n, cond=cond, sec=sec, ab=ab):
                 sdir = find_session(pid_dir, cond, kw)
@@ -349,11 +398,27 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
                      "session": str(sdir) if sdir else None, "ab_pair": pair, "ab_skipped_reason": reason or None}
                 head = (f"## {fill(items['condition']['title'], kw, n)}\n{items['condition']['intro']}  \n"
                         f"お題：**{kw}**")
+                final = str(resolve(r["final_audio"])) if r and r.get("final_audio") else None
                 return ([trial_note(k, n, cond, kw, sdir, r, pair, reason), head, gr.update(visible=pair is not None),
-                         str(resolve(pair["A"])) if pair else None, str(resolve(pair["B"])) if pair else None, "", c]
+                         str(resolve(pair["A"])) if pair else None, str(resolve(pair["B"])) if pair else None, "",
+                         gr.update(visible=pair is None), final, "", c, False]
                         + sec.relabel(kw, n) + ab.relabel(kw, n))
-            refresh.append((stage, show, [staff_md, head, ab_box, aud_a, aud_b, status, ctx]
+            refresh.append((stage, show, [staff_md, head, ab_box, aud_a, aud_b, ab_status, cond_box, final_aud,
+                                          status, ctx, warned]
                             + sec.flat() + sec.head_comps() + ab.flat() + ab.head_comps()))
+
+            def go_next(c, was_warned, *vals, ab=ab):
+                """1ページ目 → 2ページ目。A・B のどちらが近いかと 1〜7 の大小が逆なら、一度だけ確かめる。"""
+                ans, err = check([(ab, list(vals))])
+                if err:
+                    return err, gr.update(), gr.update(), was_warned, c
+                conflict = rank_score_conflicts({"A": 1 if ans["R1"] == "A" else 2, "B": 1 if ans["R1"] == "B" else 2},
+                                                {"A": ans["R2"], "B": ans["R3"]})
+                if conflict and not was_warned:
+                    return (CONFLICT_AB_MSG, gr.update(), gr.update(), True, c)
+                return ("", gr.update(visible=False), gr.update(visible=True), was_warned,
+                        {**c, "ab_conflict_confirmed": bool(conflict)})
+            ab_next.click(go_next, [ctx, warned] + ab.flat(), [ab_status, ab_box, cond_box, warned, ctx])
 
             def fn(c, *vals, sec=sec, ab=ab, stage=stage):
                 if not c:
@@ -378,29 +443,39 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
                 btn = gr.Button("回答を保存する", variant="primary")
                 status = gr.Markdown(elem_classes=["status-line"])
                 ctx = gr.State({})
+                warned = gr.State(False)
 
             def show(b=b, kw=kw, sec=sec):
                 asg, missing = block_assignment(pid_dir, plan, b)
                 head = f"## {fill(items['block']['title'], kw)}\n{fill(items['block']['intro'], kw)}"
                 if missing:
                     note = f"**聴き比べ（{kw}）**：そろっていません — " + "、".join(missing)
-                    return [note, head + "\n\n（準備中です。実験者に声をかけてください）"] + [None] * 3 + ["", {}] \
-                        + sec.relabel(kw, None)
+                    return [note, head + "\n\n（準備中です。実験者に声をかけてください）"] + [None] * 3 \
+                        + ["", {}, False] + sec.relabel(kw, None)
                 note = (f"**聴き比べ（{kw}）**　" + "／".join(f"{x}＝{asg[x]['condition']}" for x in BLOCK_LABELS)
                         + "（参加者には伏せる）")
                 c = {"block": b, "task_keyword": kw,
                      "assignment": {x: asg[x]["condition"] for x in BLOCK_LABELS},
                      "audio": {x: asg[x]["audio"] for x in BLOCK_LABELS}}
-                return ([note, head] + [str(resolve(asg[x]["audio"])) for x in BLOCK_LABELS] + ["", c]
+                return ([note, head] + [str(resolve(asg[x]["audio"])) for x in BLOCK_LABELS] + ["", c, False]
                         + sec.relabel(kw, None))
-            refresh.append((stage, show, [staff_md, head] + auds + [status, ctx] + sec.flat() + sec.head_comps()))
+            refresh.append((stage, show, [staff_md, head] + auds + [status, ctx, warned]
+                            + sec.flat() + sec.head_comps()))
 
-            def fn(c, *vals, sec=sec, stage=stage):
+            def fn(c, was_warned, *vals, sec=sec, stage=stage):
+                """順位と 1〜7 の評価が食い違ったら（上の順位なのに評価が低い）、一度だけ確かめる。"""
                 if not c:
-                    return fail("（実験者へ）3つの音がそろっていません")
+                    return (*fail("（実験者へ）3つの音がそろっていません"), was_warned)
                 ans, err = check([(sec, list(vals))])
-                return fail(err) if err else save(stage, c, ans)
-            btn.click(fn, [ctx] + sec.flat(), [status, btn])
+                if err:
+                    return (*fail(err), was_warned)
+                ranks = {x: int(str(v).rstrip("位")) for x, v in ans["B_rank"].items()}
+                conflict = rank_score_conflicts(ranks, {x: ans[f"B_{x}"] for x in BLOCK_LABELS})
+                if conflict and not was_warned:
+                    a, z = conflict[0]
+                    return (*fail(CONFLICT_RANK_MSG.format(a=a, b=z)), True)
+                return (*save(stage, {**c, "rank_conflict_confirmed": bool(conflict)}, ans), was_warned)
+            btn.click(fn, [ctx, warned] + sec.flat(), [status, btn, warned])
 
         # ---- 段階の切り替え ----
         col_list = [cols[s] for s in stages]
@@ -420,6 +495,8 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
                 note = vals[0]
                 body = vals[1:]
                 rest[start - len(stages) - 1:start - len(stages) - 1 + len(body)] = body
+            if only:
+                note = ""          # 参加者の画面には条件名・割り当てを送らない
             return ups + [note] + rest
 
         stage_sel.change(on_stage, stage_sel, all_outs)

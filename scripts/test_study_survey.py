@@ -95,6 +95,37 @@ ok(sec.collect([25])[0] == {"age": 25} and not sec.collect([25])[1], "25 は通�
 ok(sec.collect([None])[1] == ["age"], "空欄は未回答")
 ok(sec.collect([5])[1] and "15〜99" in sec.collect([5])[1][0], "範囲の外は通さない")
 
+print("[5] 1〜7 の選択肢・向き・食い違いの確認（survey_v2）")
+ch = ss.likert_choices("まったく近くない", "とても近い")
+ok([v for _, v in ch] == [str(i) for i in range(1, 8)], "値は 1〜7 のまま（集計は変わらない）")
+ok("まったく近くない" in ch[0][0] and ss.LIKERT_MID in ch[3][0] and "とても近い" in ch[6][0],
+   "1・4・7 の下に言葉を出す")
+q = {it["id"]: it for it in items["condition"]["items"]}
+ok("Q5" not in q and "Q5_ease" in q and "楽" in q["Q5_ease"]["high"],
+   "負担の質問は「楽だったか」に向きをそろえ、旧 Q5 と id を分ける")
+ok(all(it["type"] != "likert" or "負担" not in it["high"] for sec in items.values() for it in sec["items"]),
+   "7 が悪い側になる質問がない")
+ok(ss.rank_score_conflicts({"X": 1, "Y": 2, "Z": 3}, {"X": 3, "Y": 5, "Z": 2}) == [("X", "Y")],
+   "順位は上なのに評価が低い組を見つける")
+ok(not ss.rank_score_conflicts({"X": 1, "Y": 2, "Z": 3}, {"X": 5, "Y": 5, "Z": 2}),
+   "評価が同じなら食い違いとしない")
+with gr.Blocks():
+    sec5 = ss.Section({"items": [q["Q1"]]})
+    sec5.build()
+ok(sec5.collect(["6"])[0] == {"Q1": 6}, "選んだ値は数字で保存される")
+
+print("[6] 参加者の画面に実験者用の欄を出さない")
+with tempfile.TemporaryDirectory() as td:
+    pid = Path(td) / "DEMO"
+    pid.mkdir()
+    demo_one = ss.build(pid, ss.Plan("PNT", KW), items, only="pre")
+    demo_all = ss.build(pid, ss.Plan("PNT", KW), items, only=None)
+    acc = lambda d: [b for b in d.blocks.values() if isinstance(b, gr.Accordion)]  # noqa: E731
+    ok(all(a.visible is False for a in acc(demo_one)), "1段階だけの画面（参加者用）では隠す")
+    ok(any(a.visible is not False for a in acc(demo_all)), "段階を切り替える画面（実験者用）では出す")
+    staff = [b for b in demo_one.blocks.values() if isinstance(b, gr.Markdown) and b.value and "順番" in b.value]
+    ok(not staff, "参加者用の画面には、順番などの中身も送らない")
+
 print()
 print("✅ 全て成功" if not fails else f"❌ {fails} 件失敗")
 sys.exit(1 if fails else 0)

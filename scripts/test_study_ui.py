@@ -377,9 +377,39 @@ def main() -> int:
     from summarize_study_logs import summarize_session as _sum  # noqa: E402
     check("集計：やめた回数", _sum(Path(tmp))["n_restart_cancel"] == 1)
     check("確認の文に専門用語がない",
-          not any(w in m for m in (MSG["restart_ask"], MSG["restart_cancel"], MSG["left_help"],
+          not any(w in m for m in (MSG["restart_ask"], MSG["restart_cancel"], MSG["left_picked"],
                                    CONFIRM_TEXT, CONFIRM_YES, CONFIRM_NO)
                   for w in FORBIDDEN))
+
+    print("\n[9] 操作の不親切を直した部分（study_v8、P・N・T 共通）")
+    from audioldm.study_ui import (HEARD_MARK, LEFT_PICK, PLAY_HEAD, RIGHT_PICK, RIGHT_PICKED,  # noqa: E402
+                                   STUDY_CSS, cell_no_text)
+    for cond in ("P", "N", "T"):
+        demo, _, _ = make(tempfile.mkdtemp(), cond)
+        blocks = list(demo.blocks.values())
+        check(f"{cond}: 再生の操作（枠で再生・数字キー・鳴っている枠の印）を読み込む",
+              "studyPlayBound" in (demo.head or "") and "keydown" in (demo.head or ""))
+        prev = [b for b in blocks if isinstance(b, gr.Audio) and "history-audio" in (b.elem_classes or [])]
+        check(f"{cond}: 残した音は押すとその場で鳴る", len(prev) == 1 and prev[0].autoplay is True)
+        radios = [b for b in blocks if isinstance(b, gr.Radio)]
+        check(f"{cond}: 一覧に「押すと鳴ります」と書く", "押すと鳴ります" in (radios[0].label or ""))
+        intro = [b for b in blocks if isinstance(b, gr.Markdown) and "study-intro" in (b.elem_classes or [])]
+        check(f"{cond}: 画面に長い説明文を出さない（教示で読む）", not intro)
+        nos = [b.value for b in blocks if isinstance(b, gr.Markdown) and "cell-no" in (b.elem_classes or [])]
+        check(f"{cond}: 枠の番号は最初は数字だけ", nos and all(v.strip().isdigit() for v in nos), str(nos[:3]))
+        if cond != "T":
+            labels = {b.value for b in blocks if isinstance(b, gr.Button)}
+            check(f"{cond}: 左と右で「選ぶ」の言葉を分ける", {LEFT_PICK, RIGHT_PICK} <= labels)
+            panels = {c for b in blocks for c in (getattr(b, "elem_classes", None) or [])}
+            check(f"{cond}: 左右の枠に、薄くするための印", {"panel-left", "panel-right"} <= panels)
+    for sel in (".cell .control-wrapper", ".cell .rewind", ".cell .skip", ".history-audio .control-wrapper"):
+        check(f"音量・速度・送りを隠す：{sel}", sel in STUDY_CSS)
+    check("右の「選んだ」に取り消し方を書く", "取り消し" in RIGHT_PICKED)
+    check("聴いた印", cell_no_text(0, True) == f"1　{HEARD_MARK}" and cell_no_text(2) == "3")
+    check("数字キーは文字の入力中は使わない（T の入力欄）", "TEXTAREA" in PLAY_HEAD and "INPUT" in PLAY_HEAD)
+    hits = sorted({w for m in (MSG["left_picked"], MSG["right_picked"], MSG["right_picked_none"], RIGHT_PICKED,
+                               LEFT_PICK, HEARD_MARK) for w in FORBIDDEN if w in m})
+    check("新しい文に専門用語がない", not hits, str(hits))
 
     print("\n" + "=" * 56)
     print("✅ 全て成功" if ok else "❌ 失敗あり")

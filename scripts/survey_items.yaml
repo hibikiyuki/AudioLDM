@@ -73,11 +73,12 @@ condition:
       text: 探すのは楽しかったですか
       low: まったく楽しくなかった
       high: とても楽しかった
-    - id: Q5
+    # 2026-11-25：向きを Q1〜Q4 にそろえる（7 が良い側）。旧 Q5（負担、7 が悪い側）とは id を分ける
+    - id: Q5_ease
       type: likert
-      text: 探すのは、どのくらい負担でしたか
-      low: まったく負担でなかった
-      high: とても負担だった
+      text: 探すのは、どのくらい楽でしたか
+      low: とても負担だった
+      high: とても楽だった
     - id: Q_free
       type: text
       required: false
