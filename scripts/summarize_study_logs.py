@@ -49,6 +49,10 @@
     played_ratio    n_played_unique / 提示数（提示した候補のうち聴いたものの割合）
     n_play_complete 最後まで再生した回数
     n_play_history  残した音の試聴を始めた回数
+
+■ T の言葉のヒント（2026-11-25、study_v9 以降の T のみ。それより前と P・N は空欄）
+    n_hint_click    ヒントの語を押した回数
+    n_hint_words    押した語の種類の数
 """
 
 from __future__ import annotations
@@ -88,6 +92,7 @@ COLUMNS = [
     "n_init_before_right", "n_restart", "n_restart_cancel", "final_lineage_init",
     "final_from_first_line",
     "n_play", "n_played_unique", "played_ratio", "n_play_complete", "n_play_history",
+    "n_hint_click", "n_hint_words",
     "first_audio", "final_audio", "final_is_first", "first_audio_overwritten", "warnings",
 ]
 INIT_ACTIONS = ("initialization", "seed_selection")   # 「候補を出す」（旧版は seed_selection）
@@ -297,6 +302,11 @@ def summarize_session(sdir: Path) -> dict:
               if e.get("action") == "evolve" and e.get("anchor_cos_to_start") is not None]
     wait = sum(e.get("compute_seconds") or 0 for e in log)
 
+    hints = [e for e in log if e.get("action") == "hint_click"]
+    shown = bool(meta.get("text_hints"))   # ヒントを出した版か（出していなければ 0 ではなく空欄）
+    hint_counts = {"n_hint_click": len(hints) if shown else None,
+                   "n_hint_words": len({e.get("ja") for e in hints}) if shown else None}
+
     prov = (final or {}).get("provenance") or {}
     n_replaced = returns_replacing(log, log.index(final) if final else len(log))
     cls = classify(final, cond, replaced_before_final=n_replaced > 0)
@@ -353,6 +363,7 @@ def summarize_session(sdir: Path) -> dict:
         **{k: flow.get(k) for k in ("n_init_before_right", "n_restart", "n_restart_cancel",
                                     "final_lineage_init", "final_from_first_line")},
         **plays,
+        **hint_counts,
         "first_audio": first_audio,
         "final_audio": final_audio,
         "final_is_first": (cls == "A1" if cond in ("P", "N")

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import gradio as gr
@@ -52,7 +53,12 @@ from audioldm.stage_follow import FOLLOW_HEAD
 #   選ぶ：左は「この音にする」（1つだけ）、右は「✓ 選んだ／押すと取り消し」。選ぶたびに状況欄で次の操作を示す。
 #   配置：説明文は教示に移し、画面は状況欄の1行だけ。「残した音」を右端の列に置き、1画面に収める。
 #   使っていない側（左右）を薄くする。「残した音」は押すとその場で鳴る
-UI_VERSION = "study_v8"
+# study_v9（2026-11-25）：T に「言葉のヒント」を出す（T だけ。P・N は v8 と同じ）。
+#   入力欄だけの T は、いまの音楽生成の道具より弱い比較相手になる（道具はスタイルのタグなどを添えている）。
+#   MusicCaps のタグを頻度で機械的に取った一覧（scripts/build_text_hints.py → study_text_hints.json）を最初から開いて出し、
+#   押すと日本語が入力欄に入る（下に英語のタグを小さく添える）。書き方の例は空欄の型だけ（具体的な文はお題に寄る）
+UI_VERSION = "study_v9"
+TEXT_HINTS_PATH = Path(__file__).with_name("study_text_hints.json")
 
 # 第2段階の設定（参加者には見せない。μ はデモ画面の既定値とは違う）
 #   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4。変異は μ 0.4〜0.5（2026-11-24、study_v7）
@@ -124,6 +130,30 @@ HEARD_MARK = "✓ 聴いた"
 def cell_no_text(i: int, heard: bool = False) -> str:
     """枠の番号（聴いた枠には印を付ける）。"""
     return f"{i + 1}　{HEARD_MARK}" if heard else f"{i + 1}"
+
+
+# ---- T の「言葉のヒント」（study_v9） ----
+HINTS_TITLE = "言葉のヒント（押すと入力欄に入ります）"
+HINT_SEPARATORS = ("、", "。", ",", ".", " ", "　", "\n")
+
+
+def load_text_hints(path: Path = TEXT_HINTS_PATH) -> Dict:
+    """一覧を読む（scripts/build_text_hints.py が書き出したもの）。"""
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def hint_label(item: Dict) -> str:
+    """ボタンの文字。1行目が日本語（入力欄に入る語）、2行目が英語のタグ（CSS で小さく出す）。"""
+    return f"{item['ja']}\n{item['en']}"
+
+
+def insert_hint(current: Optional[str], word: str) -> str:
+    """入力欄の最後に語を足す。前が区切りで終わっていなければ「、」でつなぐ。"""
+    cur = current or ""
+    if not cur.strip():
+        return word
+    return cur + word if cur.endswith(HINT_SEPARATORS) else cur + "、" + word
 
 
 # やり直しの確認（右へ進んだ後に「候補を出す」を押したとき）。
@@ -272,6 +302,13 @@ class StudyController:
         if self.text_first_pick is None:
             return MSG["text_shown_first"].format(n=len(paths))
         return MSG["text_shown"].format(n=len(paths))
+
+    def log_hint(self, category: str, item: Dict, before: str, after: str) -> None:
+        """言葉のヒントを押したことを残す（どの語を使ったか・入力欄がどう変わったか）。"""
+        self.itf._log({"timestamp": datetime.now().isoformat(), "action": "hint_click",
+                       "category": category, "ja": item["ja"], "en": item["en"],
+                       "prompt_before": before, "prompt_after": after,
+                       "round": getattr(self.itf, "_text_baseline_round", None)})
 
     # ---------------- 残した音（履歴） ----------------
     @staticmethod
@@ -492,6 +529,22 @@ body[data-study-active="right"] .panel-left:hover, body[data-study-active="left"
 .history-col .history-list { max-height: 280px; }
 .gradio-container > .main > .wrap > .contain > .column { gap: 8px !important; }
 .status-line { padding: 6px 12px !important; margin: 0 !important; }
+
+/* ---- T の言葉のヒント（study_v9）：1行目が日本語、2行目が英語のタグ（小さく） ---- */
+.hints-col { border-left: 1px solid var(--border-color-primary); padding-left: 10px !important; gap: 2px !important; }
+.hints-title p { margin: 0 !important; font-size: 14px; font-weight: 600; }
+.hints-template p { margin: 0 0 4px 0 !important; font-size: 13px; color: var(--body-text-color-subdued); }
+.hint-cat p { margin: 4px 0 0 0 !important; font-size: 12px; font-weight: 600; color: var(--body-text-color-subdued); }
+.hint-row { flex-wrap: wrap !important; gap: 4px !important; }
+.hint-row > * { flex: 0 0 auto !important; min-width: 0 !important; }
+/* ::first-line は flex の箱には効かないので、ボタンを inline-block にする */
+button.hint-btn {
+    display: inline-block !important; text-align: center !important;
+    white-space: pre-line !important; line-height: 1.12 !important; padding: 2px 7px !important;
+    font-size: 10px !important; font-weight: 400 !important; min-width: 0 !important; width: auto !important;
+    color: var(--body-text-color-subdued) !important;
+}
+button.hint-btn::first-line { font-size: 13px; color: var(--body-text-color); }
 """
 
 # 再生の操作（study_v8）：枠のどこを押しても再生・一時停止、数字キー 1〜6 でも鳴らす。
@@ -878,6 +931,10 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
 def build_text_blocks(ctrl: StudyController, population_size: int,
                       method_label: Optional[str], task_keyword: Optional[str]) -> gr.Blocks:
     POP = population_size
+    hints = load_text_hints()
+    meta = getattr(ctrl.itf, "session_meta", None)
+    if isinstance(meta, dict):
+        meta["text_hints"] = hints.get("version")   # どの一覧を出したか（集計で版を分ける）
     with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
                    js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD + BUSY_HEAD + PLAY_HEAD) as demo:
         _header(method_label, task_keyword)
@@ -886,19 +943,33 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
         with gr.Row(equal_height=False):
             with gr.Column(scale=10, min_width=420, elem_classes=["panel", "panel-main"]):
                 with gr.Row(equal_height=False):
-                    prompt_box = gr.Textbox(
-                        label="欲しい音（日本語で書けます）", value="", scale=4,
-                        placeholder="ここに書いてください")
-                    gen_btn = gr.Button("生成", variant="primary", scale=1)
-                translation = gr.Markdown("", elem_classes=["translation"])
-                cells, audios, stars, nos = [], [], [], []
-                with gr.Column(elem_classes=["grid3x"]):
-                    for i in range(POP):
-                        with gr.Group(elem_classes=["cell"], visible=False) as cell:
-                            no = gr.Markdown(cell_no_text(i), elem_classes=["cell-no"])
-                            a = _audio()
-                            s = gr.Button("★ 残す", size="sm")
-                        cells.append(cell); audios.append(a); stars.append(s); nos.append(no)
+                    with gr.Column(scale=5, min_width=340):
+                        with gr.Row(equal_height=False):
+                            prompt_box = gr.Textbox(
+                                label="欲しい音（日本語で書けます）", value="", scale=4,
+                                placeholder="ここに書いてください")
+                            gen_btn = gr.Button("生成", variant="primary", scale=1)
+                        translation = gr.Markdown("", elem_classes=["translation"])
+                        cells, audios, stars, nos = [], [], [], []
+                        with gr.Column(elem_classes=["grid3x"]):
+                            for i in range(POP):
+                                with gr.Group(elem_classes=["cell"], visible=False) as cell:
+                                    no = gr.Markdown(cell_no_text(i), elem_classes=["cell-no"])
+                                    a = _audio()
+                                    s = gr.Button("★ 残す", size="sm")
+                                cells.append(cell); audios.append(a); stars.append(s); nos.append(no)
+                    # 言葉のヒント（最初から開いておく。たたむと使われない）
+                    hint_btns = []
+                    with gr.Column(scale=6, min_width=300, elem_classes=["hints-col"]):
+                        gr.Markdown(HINTS_TITLE, elem_classes=["hints-title"])
+                        gr.Markdown(f"書き方の例：{hints['template']}", elem_classes=["hints-template"])
+                        for cat in hints["categories"]:
+                            gr.Markdown(cat["label"], elem_classes=["hint-cat"])
+                            with gr.Row(elem_classes=["hint-row"]):
+                                for item in cat["items"]:
+                                    b = gr.Button(hint_label(item), size="sm", min_width=0, scale=0,
+                                                  elem_classes=["hint-btn"])
+                                    hint_btns.append((b, cat["id"], item))
 
             history_radio, preview, decide_btn = _history_area()
         _time_up_banner(ctrl)
@@ -918,6 +989,18 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
 
         _busy_click(gen_btn.click, do_gen, [prompt_box], OUT)
         _busy_click(prompt_box.submit, do_gen, [prompt_box], OUT)
+
+        def add_hint(cat_id, item):
+            def _fn(cur):
+                new = insert_hint(cur, item["ja"])
+                ctrl.log_hint(cat_id, item, cur or "", new)
+                return gr.update(value=new)
+            return _fn
+
+        # queue=False：生成中でも待たされずに入る（生成の列に並ばない）
+        for b, cat_id, item in hint_btns:
+            b.click(add_hint(cat_id, item), inputs=[prompt_box], outputs=[prompt_box],
+                    queue=False, show_progress="hidden")
 
         def star(i):
             def _fn():

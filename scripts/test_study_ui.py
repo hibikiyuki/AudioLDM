@@ -411,6 +411,47 @@ def main() -> int:
                                LEFT_PICK, HEARD_MARK) for w in FORBIDDEN if w in m})
     check("新しい文に専門用語がない", not hits, str(hits))
 
+    print("\n[10] T の言葉のヒント（study_v9、T だけ）")
+    from audioldm.study_ui import HINTS_TITLE, hint_label, insert_hint, load_text_hints  # noqa: E402
+    hints = load_text_hints()
+    cats = {c["id"]: c for c in hints["categories"]}
+    check("5つの分類（ジャンル・楽器・テンポ・雰囲気・音の感じ）",
+          list(cats) == ["genre", "instrument", "tempo", "mood", "sound"], str(list(cats)))
+    check("各分類は上位12語まで（テンポは4語）",
+          all(len(c["items"]) == (4 if k == "tempo" else hints["top_k"]) for k, c in cats.items()))
+    check("雰囲気の語も出す（2026-11-25 決定）", len(cats["mood"]["items"]) > 0)
+    allitems = [it for c in hints["categories"] for it in c["items"]]
+    check("各語に日本語・英語・数がある", all(it["ja"] and it["en"] and it["count"] > 0 for it in allitems))
+    check("訳語にお題の語を使わない",
+          not any(w in it["ja"] for it in allitems for w in ("元気", "しっとり", "癒やし", "癒し")))
+    check("書き方の例は空欄の型だけ（具体的な語を入れない）",
+          all(f"（{w}）" in hints["template"] for w in ("ジャンル", "楽器", "雰囲気")))
+    check("押すと日本語が入る（空欄）", insert_hint("", "ジャズ") == "ジャズ")
+    check("押すと「、」でつなぐ", insert_hint("ジャズ", "ピアノ") == "ジャズ、ピアノ")
+    check("区切りの後ならそのまま足す", insert_hint("夜に聴く。", "歌なし") == "夜に聴く。歌なし")
+    check("ボタンは1行目が日本語・2行目が英語", hint_label(allitems[0]).split("\n") == [allitems[0]["ja"], allitems[0]["en"]])
+    tmp_t = tempfile.mkdtemp()
+    demo, c, itf = make(tmp_t, "T")
+    blocks = list(demo.blocks.values())
+    hb = [b for b in blocks if isinstance(b, gr.Button) and "hint-btn" in (b.elem_classes or [])]
+    check("T の画面に全部の語のボタンがある", len(hb) == len(allitems), f"{len(hb)} / {len(allitems)}")
+    cols = [b for b in blocks if "hints-col" in (getattr(b, "elem_classes", None) or [])]
+    check("ヒントは最初から見えている（たたまない）", len(cols) == 1 and cols[0].visible is not False)
+    check("ヒントの見出し", any(isinstance(b, gr.Markdown) and b.value == HINTS_TITLE for b in blocks))
+    check("どの一覧を出したかを記録する", itf.session_meta.get("text_hints") == hints["version"])
+    c.log_hint("mood", cats["mood"]["items"][0], "ジャズ", "ジャズ、" + cats["mood"]["items"][0]["ja"])
+    hl = [e for e in itf.interaction_log if e.get("action") == "hint_click"]
+    check("押した語をログに残す", len(hl) == 1 and hl[0]["category"] == "mood" and hl[0]["prompt_before"] == "ジャズ",
+          str(hl[:1]))
+    from summarize_study_logs import summarize_session as _sum2  # noqa: E402
+    srow = _sum2(Path(tmp_t))
+    check("集計：ヒントを押した回数", srow.get("n_hint_click") == 1 and srow.get("n_hint_words") == 1,
+          f"{srow.get('n_hint_click')} / {srow.get('n_hint_words')}")
+    for cond in ("P", "N"):
+        demo, _, itf2 = make(tempfile.mkdtemp(), cond)
+        hb2 = [b for b in demo.blocks.values() if isinstance(b, gr.Button) and "hint-btn" in (b.elem_classes or [])]
+        check(f"{cond} の画面にはヒントを出さない", not hb2 and "text_hints" not in itf2.session_meta)
+
     print("\n" + "=" * 56)
     print("✅ 全て成功" if ok else "❌ 失敗あり")
     print("=" * 56)
