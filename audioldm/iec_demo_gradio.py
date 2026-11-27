@@ -146,47 +146,8 @@ RANGE_SLIDER_HTML = """
 </div>
 """
 
-# 候補音声の排他再生。別の候補を再生したら前のものを自動で止める。
-# 同時に2つ聴くケースは無く、いちいち停止を押すのが探索の負担になるため
-# （10秒提示だと特に効く）。play イベントはバブリングしないので document でキャプチャする。
-#
-# **提案条件と手打ち条件の両方に適用する。** 片方だけにすると聴取の手数に差が出て、
-# それ自体が測定対象（探索コスト）なので交絡になる。
-EXCLUSIVE_AUDIO_SNIPPET = """
-  if (!window.__iecExclusiveAudioBound) {
-    window.__iecExclusiveAudioBound = true;
-
-    // Gradio 4.x の Audio は wavesurfer.js を使い、内部の <audio> 要素を
-    // document.createElement("audio") で作るだけで **DOM に挿入しない**。
-    // 切り離された要素のイベントは document まで伝播しないので、
-    // document.addEventListener('play', ..., true) では拾えなかった。
-    // → play() の呼び出し自体を差し替え、再生した要素を記録して他を止める。
-    // wavesurfer は media の pause イベントを購読しているので（onMediaEvent("pause")）、
-    // 外から pause しても再生ボタンの状態は正しく追従する。
-    var reg = new Set();
-    window.__iecAudioRegistry = reg;              // 動作確認用
-    var origPlay = HTMLMediaElement.prototype.play;
-    HTMLMediaElement.prototype.play = function () {
-      reg.add(this);
-      reg.forEach(function (el) {
-        if (el !== this && !el.paused) {
-          try { el.pause(); } catch (err) { /* 無視 */ }
-        }
-      }, this);
-      return origPlay.apply(this, arguments);
-    };
-
-    // DOM に挿入された素のプレイヤー（長尺生成の出力など）も押さえる。
-    document.addEventListener('play', function (ev) {
-      if (!(ev.target instanceof HTMLMediaElement)) return;
-      reg.add(ev.target);
-    }, true);
-
-    console.log('[IEC] 排他再生を有効化しました');
-  }
-"""
-
-EXCLUSIVE_AUDIO_JS = "() => {" + EXCLUSIVE_AUDIO_SNIPPET + "}"
+# 候補音声の排他再生（止めた音は頭に戻す）。中身は audioldm/exclusive_audio.py（アンケートと共通）。
+from audioldm.exclusive_audio import EXCLUSIVE_AUDIO_JS, EXCLUSIVE_AUDIO_SNIPPET  # noqa: E402,F401
 
 # 区間スライダー → 隠しGradio数値入力への同期。
 # Gradio はコンポーネントを非同期マウントするため、要素が現れるまでポーリングする。

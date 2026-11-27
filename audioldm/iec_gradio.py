@@ -124,6 +124,10 @@ class IECInterface:
             "ddim_steps": getattr(self.iec_system, "ddim_steps", None),
             # 生成長（duration）とは別に、実際に被験者へ提示した長さを記録する
             "present_seconds": present_seconds,
+            # 提示する音の大きさの上限（RMS dBFS・A 特性 dB。これより大きい提示用の音は下げた。2026-11-27〜、
+            # audioldm/present_level.py）。どの音をどれだけ下げたかは、*_present.wav と全長の *.wav の先頭を比べれば分かる
+            "present_rms_cap_dbfs": getattr(self.iec_system, "present_rms_cap_dbfs", None),
+            "present_a_cap_db": getattr(self.iec_system, "present_a_cap_db", None),
             "n_candidate_gen_per_text": getattr(
                 self.iec_system, "n_candidate_gen_per_text", None),
             "device": getattr(self.iec_system, "device", None),

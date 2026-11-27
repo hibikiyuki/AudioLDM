@@ -1,0 +1,13 @@
+{
+  "made": "scripts/make_volume_check.py",
+  "source": "output/e2e_study_ui/UICHECK2/P/session_20261116_053115/seed_selection_gen000_ind05_present.wav",
+  "chosen_by": "実験者が候補10本を聴いて選んだ（2026-11-27、候補06）",
+  "a_cap_db": -16.0,
+  "rms_cap_dbfs": -12.0,
+  "a_weighted_db": -16.0,
+  "rms_dbfs": -15.5,
+  "peak_dbfs": -2.67,
+  "gain_db": 1.37,
+  "source_a_weighted_db": -17.37,
+  "source_rms_dbfs": -16.86
+}

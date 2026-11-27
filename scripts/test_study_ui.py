@@ -428,7 +428,9 @@ def main() -> int:
           all(f"（{w}）" in hints["template"] for w in ("ジャンル", "楽器", "雰囲気")))
     check("押すと日本語が入る（空欄）", insert_hint("", "ジャズ") == "ジャズ")
     check("押すと「、」でつなぐ", insert_hint("ジャズ", "ピアノ") == "ジャズ、ピアノ")
-    check("区切りの後ならそのまま足す", insert_hint("夜に聴く。", "歌なし") == "夜に聴く。歌なし")
+    check("区切りの後ならそのまま足す", insert_hint("夜に聴く。", "シンプル") == "夜に聴く。シンプル")
+    check("プールを作る条件そのものの語（歌なし・instrumental）は出さない（study_v10）",
+          not any(it["ja"] == "歌なし" or it["en"] == "instrumental" for it in allitems))
     check("ボタンは1行目が日本語・2行目が英語", hint_label(allitems[0]).split("\n") == [allitems[0]["ja"], allitems[0]["en"]])
     tmp_t = tempfile.mkdtemp()
     demo, c, itf = make(tmp_t, "T")
@@ -451,6 +453,51 @@ def main() -> int:
         demo, _, itf2 = make(tempfile.mkdtemp(), cond)
         hb2 = [b for b in demo.blocks.values() if isinstance(b, gr.Button) and "hint-btn" in (b.elem_classes or [])]
         check(f"{cond} の画面にはヒントを出さない", not hb2 and "text_hints" not in itf2.session_meta)
+
+    print("\n[11] 再生は頭から・音量の上限（study_v10、P・N・T 共通）")
+    from types import SimpleNamespace
+    import numpy as np
+    import soundfile as sf
+    from audioldm.exclusive_audio import EXCLUSIVE_AUDIO_JS
+    from audioldm.iec_pipeline import AudioLDM_IEC
+    from audioldm.present_level import PRESENT_A_CAP_DB, PRESENT_RMS_CAP_DBFS, a_weight_db, cap_level, rms_db
+    check("止めた音の再生位置を頭に戻す", "currentTime = 0" in EXCLUSIVE_AUDIO_JS)
+    check("実験画面は共通の再生 JS を使う", "currentTime = 0" in __import__("audioldm.study_ui", fromlist=["x"]).EXCLUSIVE_AUDIO_JS)
+    t = np.arange(16000 * 10) / 16000
+    tone = lambda amp, f: (amp * np.sin(2 * np.pi * f * t)).astype(np.float32)  # noqa: E731
+    check("A 特性：1 kHz の正弦波は RMS と同じ", abs(a_weight_db(tone(0.3, 1000)) - rms_db(tone(0.3, 1000))) < 0.05)
+    check("A 特性：低い音は小さく数える", a_weight_db(tone(0.3, 100)) < rms_db(tone(0.3, 100)) - 15)
+    low_loud = tone(0.6, 220)        # RMS −7.4 → RMS の上限で下がる
+    bright = tone(0.3, 2000)         # RMS −13.5（RMS の上限の内）だが、A 特性 約 −12.3 → A 特性の上限で下がる
+    quiet = tone(0.05, 220)          # どちらの上限の内
+    y, g = cap_level(low_loud)
+    check("RMS が上限を超える音は、RMS の上限まで下げる", abs(rms_db(y) - PRESENT_RMS_CAP_DBFS) < 0.01 and g < 0,
+          f"{rms_db(y):.2f} dBFS, {g:.2f}")
+    y, g = cap_level(bright)
+    check("RMS の内でも、聞こえの大きさが上限を超える音は A 特性の上限まで下げる",
+          abs(a_weight_db(y) - PRESENT_A_CAP_DB) < 0.01 and rms_db(y) < PRESENT_RMS_CAP_DBFS and g < 0,
+          f"A {a_weight_db(y):.2f}, RMS {rms_db(y):.2f}")
+    y2, g2 = cap_level(quiet)
+    check("上限より小さい音は変えない（上げない）", g2 == 0.0 and np.array_equal(y2, quiet))
+    tmp_a = tempfile.mkdtemp()
+    stub = SimpleNamespace(population=SimpleNamespace(generation_number=0), present_seconds=5.12,
+                           present_rms_cap_dbfs=PRESENT_RMS_CAP_DBFS, present_a_cap_db=PRESENT_A_CAP_DB,
+                           present_gain_db={}, presentation_source={})
+    paths = AudioLDM_IEC.save_generation_audio(
+        stub, [(None, low_loud[None, :]), (None, bright[None, :]), (None, quiet[None, :])], tmp_a, "t")
+    p_low, p_bright, p_quiet = [sf.read(p)[0] for p in paths]
+    full_low = sf.read(os.path.join(tmp_a, "t_gen000_ind00.wav"))[0]
+    check("提示用：低く大きい音は RMS の上限まで", abs(rms_db(p_low) - PRESENT_RMS_CAP_DBFS) < 0.05, f"{rms_db(p_low):.2f}")
+    check("提示用：明るく大きく聞こえる音は A 特性の上限まで", abs(a_weight_db(p_bright) - PRESENT_A_CAP_DB) < 0.05,
+          f"{a_weight_db(p_bright):.2f}")
+    check("提示用の小さい音はそのまま", abs(rms_db(p_quiet) - rms_db(quiet)) < 0.05)
+    check("分析用の全長の音は下げない", abs(rms_db(full_low) - rms_db(low_loud)) < 0.05, f"{rms_db(full_low):.2f}")
+    check("下げた音を記録する", sorted(stub.present_gain_db) == sorted(paths[:2]))
+    # テスト用の画面は IECInterface.__init__ を通らないので、セッション情報を作る処理の中身で確かめる
+    import inspect
+    from audioldm.iec_gradio import IECInterface
+    src_init = inspect.getsource(IECInterface.__init__)
+    check("上限をセッションに記録する", '"present_rms_cap_dbfs"' in src_init and '"present_a_cap_db"' in src_init)
 
     print("\n" + "=" * 56)
     print("✅ 全て成功" if ok else "❌ 失敗あり")

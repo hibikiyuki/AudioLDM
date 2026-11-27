@@ -57,7 +57,12 @@ from audioldm.stage_follow import FOLLOW_HEAD
 #   入力欄だけの T は、いまの音楽生成の道具より弱い比較相手になる（道具はスタイルのタグなどを添えている）。
 #   MusicCaps のタグを頻度で機械的に取った一覧（scripts/build_text_hints.py → study_text_hints.json）を最初から開いて出し、
 #   押すと日本語が入力欄に入る（下に英語のタグを小さく添える）。書き方の例は空欄の型だけ（具体的な文はお題に寄る）
-UI_VERSION = "study_v9"
+# study_v10（2026-11-27、自己試行の指摘）：P・N・T 共通。
+#   再生：別の音を鳴らしたら、止めた音は頭に戻す（「A → B → A」で A が途中から鳴らない。audioldm/exclusive_audio.py）。
+#   音量：提示用の音に上限（RMS −12 dBFS・聞こえの大きさ A 特性 −16 dB）を設け、超える音は下げる
+#   （audioldm/present_level.py）。事前アンケートの最初に、A 特性 −16 ちょうどの音で音量を合わせてもらう。
+#   T のヒントから「歌なし」（instrumental）を外す。プールは歌のない曲だけなので、ほぼ全曲に付いていて手がかりにならない
+UI_VERSION = "study_v10"
 TEXT_HINTS_PATH = Path(__file__).with_name("study_text_hints.json")
 
 # 第2段階の設定（参加者には見せない。μ はデモ画面の既定値とは違う）

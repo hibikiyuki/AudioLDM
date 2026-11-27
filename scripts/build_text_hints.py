@@ -10,7 +10,8 @@
   1. 元は MusicCaps の注釈タグ（aspect_list）。説明文プール（P・N が使う 1,555 文）に入っている曲に付いたものだけ数える
   2. 1曲に同じ語が何度付いても1回と数える（その語が付いた曲の数）
   3. 除く語：語のプール（build_semantic_pool.py）と同じ除外リスト（録音の質・録音の場・曲のメタ情報・音楽でない音）、
-     歌声の語（MusicLDM は歌声を作れないので、プールでも除いている）、録音の場面の語（ホームビデオなど）
+     歌声の語（MusicLDM は歌声を作れないので、プールでも除いている）、録音の場面の語（ホームビデオなど）、
+     プールを作る条件そのものの語（instrumental・no vocals など。プールの全曲に当てはまる。2026-11-27 に追加）
   4. 同じものを指す語は1つにまとめる（綴りの違い・「〜 music」・訳が同じになる語。electric guitar と e-guitar、
      calming と calm など）。
      楽器名を含むタグ（伴奏・ソロ・リードなど）は、その楽器に数える
@@ -186,8 +187,6 @@ HINTS = {
         ("鼓舞する", "inspiring", ["inspiring"]),
     ]),
     "sound": ("音の感じ", [
-        ("歌なし", "instrumental", ["instrumental", "instrumental music", "no singer", "no voices", "no voice",
-                                   "no vocals"]),
         ("楽器ひとつだけ", "single instrument", ["single instrument", "no other instruments",
                                                 "no other instrumentation"]),
         ("ソロ演奏", "solo", ["solo", "soloist"]),
@@ -218,6 +217,11 @@ EXCLUDE = {
     "male voice": "歌声",
     "female voice": "歌声",
 }
+# プールを作る条件そのものを表すタグ（2026-11-27）。プールは歌のない曲だけを集めたので、ほぼ全曲に当てはまり、
+# 選ぶ手がかりにならない（instrumental は 735 曲）。MusicLDM は歌を作れないので、書いても何も変わらない
+POOL_CONDITION = "プールを作る条件そのもの（歌のない曲だけを集めた）"
+for _t in ("instrumental", "instrumental music", "no singer", "no voices", "no voice", "no vocals"):
+    EXCLUDE[_t] = POOL_CONDITION
 CATEGORY_ORDER = ("genre", "instrument", "tempo", "mood", "sound")
 
 

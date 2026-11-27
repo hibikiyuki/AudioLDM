@@ -30,6 +30,7 @@ import hashlib
 import json
 import random
 import re
+import unicodedata
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -54,12 +55,28 @@ def _load_follow_head() -> str:
 
 FOLLOW_HEAD = _load_follow_head()
 
+
+def _load_exclusive_audio_js() -> str:
+    """audioldm/exclusive_audio.py だけを読む（実験画面と同じ「1つずつ鳴らす・止めた音は頭から」）。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("exclusive_audio", ROOT / "audioldm" / "exclusive_audio.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.EXCLUSIVE_AUDIO_JS
+
+
+EXCLUSIVE_AUDIO_JS = _load_exclusive_audio_js()
+# 音量合わせの音（事前アンケートの画面のいちばん上で鳴らす。scripts/make_volume_check.py で作る）
+VOLUME_CHECK_WAV = ROOT / "audioldm" / "volume_check.wav"
+
 LIKERT = [str(i) for i in range(1, 8)]
 LIKERT_MID = "どちらでもない"
 # 2026-11-25（survey_v2）：1〜7 の下に両端と真ん中の言葉を出す／Q5 を「楽だったか」に向きをそろえる（Q5_ease）／
 # 試行の後は A・B の聴き比べを先に答え、次のページで最終音を聴きながら Q1〜 に答える／
 # 順位と評価が食い違ったら一度だけ確かめる／参加者の画面に実験者用の欄を出さない
-SURVEY_VERSION = "survey_v2"
+# 2026-11-27（survey_v3）：順位は「1位はどれ？」と順位ごとの行で選ぶ（3×3）。保存の形は v2 と同じ {項目: "n位"}／
+# 音は1つずつ鳴らし（別の音を鳴らすと前の音は止まる）、止めた音は次に鳴らすとき頭から
+SURVEY_VERSION = "survey_v3"
 
 
 def likert_choices(low: str, high: str) -> list[tuple[str, str]]:
@@ -100,6 +117,14 @@ footer { display: none !important; }
 .likert label span { white-space: pre-line !important; font-size: 15px; line-height: 1.3; }
 .likert label input { margin: 0 0 4px 0 !important; }
 .q-head p { font-weight: 600; margin: 14px 0 0 0 !important; }
+/* 順位：行が 1位・2位・3位、列が選ぶもの（3×3）。行の名前は左に置く */
+.rank-grid { gap: 4px !important; max-width: 640px; }
+fieldset.rank-row { display: flex !important; align-items: center !important; gap: 12px !important; }
+fieldset.rank-row > span[data-testid="block-info"] { flex: 0 0 52px !important; margin: 0 !important;
+    font-weight: 600; font-size: 16px; text-align: center; }
+fieldset.rank-row > .wrap:not(.hide) { flex: 1 1 auto !important; display: flex !important;
+    flex-wrap: nowrap !important; gap: 6px !important; }
+fieldset.rank-row > .wrap:not(.hide) label { flex: 1 1 0 !important; justify-content: center !important; font-size: 16px; }
 .status-line { font-weight: 600; }
 .staff { border: 1px dashed #b0b0b0 !important; }
 /* 音は再生ボタンと波形だけ（速度を変えて聴かれると比べる条件がそろわない） */
@@ -226,14 +251,17 @@ class Section:
             elif t == "text":
                 c = [gr.Textbox(label=fill(it["text"]), lines=3)]
             elif t == "number":
-                c = [gr.Number(label=fill(it["text"]), value=None, precision=0,
-                               minimum=it.get("min"), maximum=it.get("max"))]
+                # 文字の欄にする（2026-11-27）。gr.Number は空でも「0」を出してしまう
+                c = [gr.Textbox(label=fill(it["text"]), value="", lines=1, max_lines=1,
+                                placeholder=it.get("placeholder", ""), elem_classes=["number-box"])]
             elif t == "rank":
+                # 順位ごとの行（survey_v3）：「1位はどれ？」→「2位は？」の順に選ぶ。3×3 に並ぶ。
+                # 保存の形は前と同じ {項目: "n位"}（collect で直す）
                 opts = it.get("options", ["方法1", "方法2", "方法3"])
-                ranks = [f"{i}位" for i in range(1, len(opts) + 1)]
                 self.heads.append((it, gr.Markdown(fill(it["text"]), elem_classes=["q-head"])))
-                with gr.Row():
-                    c = [gr.Radio(ranks, label=o) for o in opts]
+                with gr.Column(elem_classes=["rank-grid"]):
+                    c = [gr.Radio(opts, label=f"{i}位", elem_classes=["rank-row"])
+                         for i in range(1, len(opts) + 1)]
             else:
                 raise ValueError(f"未知の type: {t}")
             self.comps.append((it, c))
@@ -260,17 +288,28 @@ class Section:
             v = values[i:i + len(c)]
             i += len(c)
             if it["type"] == "rank":
+                # v は順位の順（1位に選んだ項目, 2位に選んだ項目, …）。保存は {項目: "n位"}
                 opts = it.get("options", ["方法1", "方法2", "方法3"])
-                ans[it["id"]] = dict(zip(opts, v))
-                if any(r is None for r in v) or len(set(v)) != len(v):
-                    missing.append(it["id"] + "（順位が重複・未入力）")
+                by_item = {o: None for o in opts}
+                for r, o in enumerate(v, start=1):
+                    if o in by_item and by_item[o] is None:
+                        by_item[o] = f"{r}位"
+                ans[it["id"]] = by_item
+                if any(o is None for o in v) or len(set(v)) != len(v):
+                    missing.append(it["id"] + "（同じものを2つの順位に選んでいるか、未入力の順位があります）")
                 continue
             val = v[0].strip() if isinstance(v[0], str) else v[0]
             if it["type"] == "likert" and val:
                 val = int(val)
-            if it["type"] == "number" and val is not None:
-                val = int(val)
+            if it["type"] == "number" and val not in (None, ""):
                 lo, hi = it.get("min"), it.get("max")
+                # 文字の欄で受ける（全角の数字・「歳」も許す）。数字でなければ通さない
+                s = unicodedata.normalize("NFKC", str(val)).strip().rstrip("歳才").strip()
+                if not re.fullmatch(r"\d+", s):
+                    missing.append(f"{it['id']}（{lo}〜{hi} の数字で）")
+                    ans[it["id"]] = val
+                    continue
+                val = int(s)
                 if (lo is not None and val < lo) or (hi is not None and val > hi):
                     missing.append(f"{it['id']}（{lo}〜{hi} の数字で）")
             ans[it["id"]] = val
@@ -333,7 +372,8 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
             miss += m
         return ans, ("未回答の質問があります：" + "、".join(miss)) if miss else None
 
-    with gr.Blocks(title="アンケート", css=CSS, theme=gr.themes.Soft(), head=FOLLOW_HEAD) as demo:
+    with gr.Blocks(title="アンケート", css=CSS, theme=gr.themes.Soft(), head=FOLLOW_HEAD,
+                   js=EXCLUSIVE_AUDIO_JS) as demo:
         # 実験者用の欄（条件名・聴き比べの割り当てが出る）。参加者に出す1段階だけの画面（only）では
         # 欄ごと出さず、中身も空にする（閉じてあっても押せば開き、条件が見えてしまうため。2026-11-25）
         with gr.Accordion("実験者用（参加者には見せない）", open=False, elem_classes=["staff"],
@@ -350,7 +390,14 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
             if stage not in stages:
                 continue
             with gr.Column(visible=stage == stages[0]) as cols[stage]:
-                gr.Markdown(f"## {items[key]['title']}\n{items[key]['intro']}")
+                if key == "pre" and items[key].get("volume_check") and VOLUME_CHECK_WAV.exists():
+                    # 音量合わせ（survey_v3）：本番でいちばん大きく聞こえうる音（scripts/make_volume_check.py）
+                    gr.Markdown(f"## {items[key]['title']}\n{items[key]['volume_check']}")
+                    gr.Audio(value=str(VOLUME_CHECK_WAV), label="音量合わせの音", type="filepath",
+                             interactive=False, show_download_button=False, elem_classes=["volume-check"])
+                    gr.Markdown(items[key]["intro"])
+                else:
+                    gr.Markdown(f"## {items[key]['title']}\n{items[key]['intro']}")
                 sec = Section(items[key])
                 sec.build()
                 btn = gr.Button("回答を保存する", variant="primary")
@@ -519,7 +566,8 @@ def main() -> int:
     keywords = [k.strip() for k in a.keywords.split(",") if k.strip()]
     plan = Plan(order, keywords)
     if a.stage == "done":
-        with gr.Blocks(title="アンケート", css=CSS, theme=gr.themes.Soft(), head=FOLLOW_HEAD) as demo:
+        with gr.Blocks(title="アンケート", css=CSS, theme=gr.themes.Soft(), head=FOLLOW_HEAD,
+                   js=EXCLUSIVE_AUDIO_JS) as demo:
             gr.Markdown(END_MSG)
         demo.launch(server_port=a.port, server_name="0.0.0.0", show_api=False)
         return 0

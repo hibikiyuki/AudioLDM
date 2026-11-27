@@ -505,19 +505,6 @@
    "label": "音の感じ",
    "items": [
     {
-     "ja": "歌なし",
-     "en": "instrumental",
-     "count": 735,
-     "tags": [
-      "instrumental",
-      "instrumental music",
-      "no singer",
-      "no voices",
-      "no voice",
-      "no vocals"
-     ]
-    },
-    {
      "ja": "楽器ひとつだけ",
      "en": "single instrument",
      "count": 83,
@@ -609,10 +596,17 @@
      "tags": [
       "rich"
      ]
+    },
+    {
+     "ja": "シンプル",
+     "en": "simple",
+     "count": 16,
+     "tags": [
+      "simple"
+     ]
     }
    ],
    "dropped": [
-    "シンプル",
     "同じ旋律のくり返し",
     "ビブラート",
     "脈打つような",

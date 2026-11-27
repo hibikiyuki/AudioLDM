@@ -94,6 +94,11 @@ with gr.Blocks():
 ok(sec.collect([25])[0] == {"age": 25} and not sec.collect([25])[1], "25 は通る")
 ok(sec.collect([None])[1] == ["age"], "空欄は未回答")
 ok(sec.collect([5])[1] and "15〜99" in sec.collect([5])[1][0], "範囲の外は通さない")
+ok(sec.collect(["２３歳"])[0] == {"age": 23} and not sec.collect(["２３歳"])[1], "全角の数字・「歳」も通す")
+ok(sec.collect(["にじゅう"])[1], "数字でなければ通さない")
+ok(sec.collect([""])[1] == ["age"], "空の文字は未回答")
+ok(isinstance(sec.comps[0][1][0], gr.Textbox) and sec.comps[0][1][0].value == "",
+   "年齢の欄は最初から空（gr.Number は空でも 0 を出すので使わない）")
 
 print("[5] 1〜7 の選択肢・向き・食い違いの確認（survey_v2）")
 ch = ss.likert_choices("まったく近くない", "とても近い")
@@ -113,6 +118,35 @@ with gr.Blocks():
     sec5 = ss.Section({"items": [q["Q1"]]})
     sec5.build()
 ok(sec5.collect(["6"])[0] == {"Q1": 6}, "選んだ値は数字で保存される")
+
+print("[5b] 順位は順位ごとの行で選ぶ（survey_v3、3×3）")
+brank = {it["id"]: it for it in items["block"]["items"]}["B_rank"]
+with gr.Blocks():
+    secr = ss.Section({"items": [brank]})
+    secr.build()
+radios = secr.comps[0][1]
+ok([r.label for r in radios] == ["1位", "2位", "3位"] and all(r.choices == [("X", "X"), ("Y", "Y"), ("Z", "Z")]
+                                                            for r in radios),
+   "行が 1位・2位・3位、各行で X・Y・Z から選ぶ")
+ans, miss = secr.collect(["Y", "X", "Z"])
+ok(ans == {"B_rank": {"X": "2位", "Y": "1位", "Z": "3位"}} and not miss,
+   "保存の形は v2 と同じ {項目: n位}（1位に Y → Y が 1位）")
+ok(secr.collect(["Y", "Y", "Z"])[1], "同じものを2つの順位に選ぶと通さない")
+ok(secr.collect(["Y", None, "Z"])[1], "未入力の順位があると通さない")
+ok(ss.SURVEY_VERSION == "survey_v3", "版を上げた")
+ok("currentTime = 0" in ss.EXCLUSIVE_AUDIO_JS, "アンケートでも1つずつ鳴らし、止めた音は頭から")
+import numpy as np  # noqa: E402
+import soundfile as _sf  # noqa: E402
+_vc, _sr = _sf.read(ss.VOLUME_CHECK_WAV)
+ok(bool(items["pre"].get("volume_check")) and ss.VOLUME_CHECK_WAV.exists(),
+   "事前アンケートの最初に音量合わせの音を出す")
+import importlib.util as _ilu  # noqa: E402
+_spec = _ilu.spec_from_file_location("present_level", ss.ROOT / "audioldm" / "present_level.py")
+_lv = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_lv)
+ok(abs(_lv.a_weight_db(_vc, _sr) - _lv.PRESENT_A_CAP_DB) < 0.05 and _lv.rms_db(_vc) <= _lv.PRESENT_RMS_CAP_DBFS
+   and 20 * np.log10(np.abs(_vc).max()) < -1.0,
+   "音量合わせの音は、本番の上限（A 特性 −16）ちょうどで、RMS も上限の内、割れていない")
 
 print("[6] 参加者の画面に実験者用の欄を出さない")
 with tempfile.TemporaryDirectory() as td:
