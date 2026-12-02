@@ -42,6 +42,11 @@
                           （final_lineage_init == n_init_before_right。やり直さずに決めた）
     n_restart_cancel      右へ進んだ後に「候補を出す」を押し、確認で「やめる」を選んだ回数
                           （うっかり押した回数の目安。2026-11-16 以降の実験用画面のみ）
+    right_run_evolves     右へ進むたびに、続けて「次の候補を出す」を押した回数（例 "2+3"。
+                          「この音で右へ」から、左に戻る・やり直す・決めるまでを 1 区間とする）
+    max_run_evolve        right_run_evolves の最大（study_v11 以降は 2 以上になるはず）
+    n_back_too_early      下限に届く前に「← 左に戻る」を押そうとした回数（study_v11 以降。画面では押せない）
+    n_decide_before_steps 下限に届いた区間がないうちに「これに決める」を押した回数（study_v11 以降）
 
 ■ 再生（2026-11-16 以降の実験用画面のみ。それより前のログは空欄）
     n_play          再生を始めた回数（一時停止からの再開も1回）。残した音の試聴は含まない
@@ -91,6 +96,7 @@ COLUMNS = [
     "selection_sec_median", "anchor_cos_min",
     "n_init_before_right", "n_restart", "n_restart_cancel", "final_lineage_init",
     "final_from_first_line",
+    "right_run_evolves", "max_run_evolve", "n_back_too_early", "n_decide_before_steps",
     "n_play", "n_played_unique", "played_ratio", "n_play_complete", "n_play_history",
     "n_hint_click", "n_hint_words",
     "first_audio", "final_audio", "final_is_first", "first_audio_overwritten", "warnings",
@@ -232,7 +238,26 @@ def operation_flow(log: list[dict], disc_event: dict | None) -> dict:
     if disc_event is not None:
         d = next(i for i, e in enumerate(log) if e is disc_event)
         lineage = sum(1 for i in init_idx if i <= d) or None
+    runs: list[int] = []
+    cur = None
+    for e in log:
+        act = e.get("action")
+        if act == "seed_selection_choice":
+            if cur is not None:
+                runs.append(cur)
+            cur = 0
+        elif act == "evolve" and cur is not None:
+            cur += 1
+        elif cur is not None and (act in INIT_ACTIONS or act == "return_to_gacha" or act in FINAL_ACTIONS):
+            runs.append(cur)
+            cur = None
+    if cur is not None:
+        runs.append(cur)
     return {
+        "right_run_evolves": "+".join(map(str, runs)) if runs else None,
+        "max_run_evolve": max(runs) if runs else None,
+        "n_back_too_early": sum(1 for e in log if e.get("action") == "back_left_too_early"),
+        "n_decide_before_steps": sum(1 for e in log if e.get("action") == "decide_before_steps"),
         "n_init_before_right": before,
         "n_restart": restart,
         "n_restart_cancel": sum(1 for e in log if e.get("action") == "restart_confirm"
@@ -361,7 +386,9 @@ def summarize_session(sdir: Path) -> dict:
         "selection_sec_median": round(statistics.median(sel), 1) if sel else None,
         "anchor_cos_min": round(min(anchor), 3) if anchor else None,
         **{k: flow.get(k) for k in ("n_init_before_right", "n_restart", "n_restart_cancel",
-                                    "final_lineage_init", "final_from_first_line")},
+                                    "final_lineage_init", "final_from_first_line",
+                                    "right_run_evolves", "max_run_evolve", "n_back_too_early",
+                                    "n_decide_before_steps")},
         **plays,
         **hint_counts,
         "first_audio": first_audio,

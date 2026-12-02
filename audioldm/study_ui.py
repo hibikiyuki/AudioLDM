@@ -62,8 +62,19 @@ from audioldm.stage_follow import FOLLOW_HEAD
 #   音量：提示用の音に上限（RMS −12 dBFS・聞こえの大きさ A 特性 −16 dB）を設け、超える音は下げる
 #   （audioldm/present_level.py）。事前アンケートの最初に、A 特性 −16 ちょうどの音で音量を合わせてもらう。
 #   T のヒントから「歌なし」（instrumental）を外す。プールは歌のない曲だけなので、ほぼ全曲に付いていて手がかりにならない
-UI_VERSION = "study_v10"
+# study_v11（2026-12-01、ゼミ(10)の指示とパイロット 1 人目の結果）：
+#   P・N：右へ進むたびに「次の候補を出す」を続けて MIN_RIGHT_STEPS（2）回押すまで、「← 左に戻る」を押せない。
+#   2 回に達した区間が一度もない間は「これに決める」も受け付けない。左の「候補を出す」（やり直し）は止めない。
+#   パイロットでは全試行で右を 1 回だけ進めて左に戻るか決めており、個体群で世代を進める部分が測れていなかった。
+#   P・N・T：見出しに「試行 k/6」と、3 つの方法が互いに独立していることの一文を出す
+#   （パイロットの参加者は、元気の 3 試行が終わるまで一続きの実験だと思っていた）
+UI_VERSION = "study_v11"
 TEXT_HINTS_PATH = Path(__file__).with_name("study_text_hints.json")
+
+# 右で続けて「次の候補を出す」を押す回数の下限（P・N 共通。2026-12-01 ゼミ(10)の指示）
+MIN_RIGHT_STEPS = 2
+# 見出しの下に出す一文（試行の番号を渡したときだけ。P・N・T 共通）
+TRIAL_NOTE = "3つの方法は、それぞれ別のやり方です。前の試行で出した音や残した音は、ここには引き継がれません。"
 
 # 第2段階の設定（参加者には見せない。μ はデモ画面の既定値とは違う）
 #   エリート1 + 外挿交叉3（うち2体に変異）+ 注入2、注入の α 0.4。変異は μ 0.4〜0.5（2026-11-24、study_v7）
@@ -93,6 +104,11 @@ MSG = {
     "left_need_one": "左で音を1つ選んでから押してください。",
     "left_none": "先に「候補を出す」を押してください。",
     "right_shown": "右に{n}個出しました。気に入った音を選んで（いくつでも）、「次の候補を出す」を押してください。",
+    # 右で続けて押す回数の下限に届くまで、右に出すたびに後ろへ足す
+    "right_steps_left": "あと{k}回押すと、「← 左に戻る」が使えるようになります。",
+    "right_steps_left_first": "あと{k}回押すと、「← 左に戻る」と「これに決める」が使えるようになります。",
+    "back_too_early": "左に戻るには、右で「次の候補を出す」をあと{k}回押してください。",
+    "decide_before_steps": "まだ決められません。右で「次の候補を出す」を続けて{m}回押すまで探してください。",
     "right_need_some": "右で気に入った音を1つ以上選んでから押してください。",
     "right_need_one": "右で音を1つだけ選んでから押してください。",
     "right_none": "先に左で音を選び、「この音で右へ」を押してください。",
@@ -183,9 +199,14 @@ class StudyController:
     """
 
     def __init__(self, interface: IECInterface, n_candidates: int, min_search_seconds: float = 0.0,
-                 limit_seconds: float = 0.0):
+                 limit_seconds: float = 0.0, min_right_steps: int = MIN_RIGHT_STEPS):
         self.itf = interface
         self.n_candidates = int(n_candidates)
+        # 右で続けて「次の候補を出す」を押す回数の下限。右へ進むたびに数え直す。
+        # 下限に届くまで「← 左に戻る」を押せない。届いた区間が一度もない間は決められない（P・N）
+        self.min_right_steps = max(0, int(min_right_steps))
+        self.run_steps = 0
+        self.steps_reached = self.min_right_steps == 0
         # 最低時間：最初の操作（候補を出す・生成）からこの秒数までは決められない。3方法で同じ
         self.min_search_seconds = float(min_search_seconds or 0.0)
         # 上限：最初の操作からこの秒数を過ぎたら、画面の下に知らせを出す（打ち切りはしない）
@@ -217,6 +238,7 @@ class StudyController:
             meta["shuffle_initial"] = system is not None
             meta["min_search_seconds"] = self.min_search_seconds
             meta["limit_seconds"] = self.limit_seconds
+            meta["min_right_steps"] = self.min_right_steps
 
     # ---------------- 左：出発点を選ぶ ----------------
     def generate_left(self) -> str:
@@ -227,6 +249,7 @@ class StudyController:
             return MSG["error"]
         self.left_paths, self.right_paths, self.phase = list(paths), [], "left"
         self.line_started = False
+        self.run_steps = 0
         return MSG["left_shown"].format(n=len(paths))
 
     def needs_restart_confirm(self) -> bool:
@@ -251,7 +274,8 @@ class StudyController:
             return MSG["error"]
         self.right_paths, self.phase = list(paths), "right"
         self.line_started = True
-        return MSG["right_shown"].format(n=len(paths))
+        self.run_steps = 0
+        return self._right_msg(len(paths))
 
     # ---------------- 右：選んで次へ ----------------
     def next_right(self, selected: List[int]) -> str:
@@ -270,11 +294,35 @@ class StudyController:
         if _failed(msg) or not paths:
             return MSG["error"]
         self.right_paths = list(paths)
-        return MSG["right_shown"].format(n=len(paths))
+        self.run_steps += 1
+        if self.run_steps >= self.min_right_steps:
+            self.steps_reached = True
+        return self._right_msg(len(paths))
+
+    def steps_to_go(self) -> int:
+        """右であと何回「次の候補を出す」を押せば、左に戻れるか（0 なら戻れる）。"""
+        return max(0, self.min_right_steps - self.run_steps)
+
+    def can_back_left(self) -> bool:
+        """「← 左に戻る」を押せるか（右にいて、続けて押した回数が下限に届いている）。"""
+        return self.phase == "right" and self.steps_to_go() == 0
+
+    def _right_msg(self, n: int) -> str:
+        msg = MSG["right_shown"].format(n=n)
+        k = self.steps_to_go()
+        if k > 0:
+            key = "right_steps_left" if self.steps_reached else "right_steps_left_first"
+            msg += MSG[key].format(k=k)
+        return msg
 
     def back_left(self, selected: List[int]) -> str:
         if self.phase != "right":
             return MSG["right_none"]
+        if self.steps_to_go() > 0:
+            # 画面ではボタンを押せなくしてあるが、念のため受け付けない（届いた回数をログに残す）
+            self.itf._log({"timestamp": datetime.now().isoformat(), "action": "back_left_too_early",
+                           "run_steps": self.run_steps, "min_right_steps": self.min_right_steps})
+            return MSG["back_too_early"].format(k=self.steps_to_go())
         if not selected or len(selected) != 1:
             return MSG["right_need_one"]
         paths, msg, _seed = self.itf.return_to_gacha(
@@ -282,6 +330,7 @@ class StudyController:
         if _failed(msg) or not paths:
             return MSG["error"]
         self.left_paths, self.right_paths, self.phase = list(paths), [], "left"
+        self.run_steps = 0
         return MSG["back_shown"].format(n=len(paths))
 
     # ---------------- T：書いて生成 ----------------
@@ -435,6 +484,10 @@ class StudyController:
         item = self.itf.history_item(choice)
         if item is None:
             return MSG["decide_need"]
+        if not text_mode and not self.steps_reached:
+            self.itf._log({"timestamp": datetime.now().isoformat(), "action": "decide_before_steps",
+                           "run_steps": self.run_steps, "min_right_steps": self.min_right_steps})
+            return MSG["decide_before_steps"].format(m=self.min_right_steps)
         rest = self.remaining_seconds()
         if rest > 0:
             self.itf._log({"timestamp": datetime.now().isoformat(), "action": "decide_too_early",
@@ -470,6 +523,7 @@ footer { display: none !important; }
     background: var(--background-fill-secondary);
 }
 .task-banner h3 { margin: 0 !important; font-size: 20px !important; }
+.trial-note { color: var(--body-text-color-subdued); font-size: 13px; margin: 0 0 4px 2px !important; }
 .panel {
     border: 1px solid var(--border-color-primary) !important;
     border-radius: 8px !important; padding: 10px !important;
@@ -697,12 +751,20 @@ def _audio() -> gr.Audio:
     )
 
 
-def _header(method_label: Optional[str], task_keyword: Optional[str]) -> None:
-    """見出しとお題を1行に（縦を詰めて1画面に収める）。使い方の説明は教示で読み上げる。"""
+def _header(method_label: Optional[str], task_keyword: Optional[str],
+            trial_label: Optional[str] = None) -> None:
+    """見出しとお題を1行に（縦を詰めて1画面に収める）。使い方の説明は教示で読み上げる。
+
+    trial_label（例「試行 1/6」）を渡すと見出しの先頭に出し、その下に、方法どうしが
+    独立していることの一文を添える（練習では渡さない）。"""
     head = method_label or "音をさがす"
+    if trial_label:
+        head = f"{trial_label}　{head}"
     if task_keyword:
         head += f"　　お題：「{task_keyword}」"
     gr.Markdown(f"### {head}", elem_classes=["task-banner"])
+    if trial_label:
+        gr.Markdown(TRIAL_NOTE, elem_classes=["trial-note"])
 
 
 def _history_area():
@@ -771,12 +833,13 @@ def _wire_play(ctrl: StudyController, audio: gr.Audio, side: str, index: Optiona
 # P・N（左右2段の画面）
 # ======================================================================
 def build_two_axis_blocks(ctrl: StudyController, population_size: int,
-                          method_label: Optional[str], task_keyword: Optional[str]) -> gr.Blocks:
+                          method_label: Optional[str], task_keyword: Optional[str],
+                          trial_label: Optional[str] = None) -> gr.Blocks:
     K, POP = ctrl.n_candidates, population_size
 
     with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
                    js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD + BUSY_HEAD + PLAY_HEAD) as demo:
-        _header(method_label, task_keyword)
+        _header(method_label, task_keyword, trial_label)
         status = gr.Markdown(MSG["left_ready"], elem_classes=["status-line"])
         left_sel = gr.State(-1)
         right_sel = gr.State([])
@@ -812,7 +875,8 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
                 r_cells, r_audios, r_btns, r_stars, r_nos = _cells(POP, RIGHT_PICK)
                 with gr.Row():
                     next_btn = gr.Button("次の候補を出す", variant="primary", scale=2)
-                    back_btn = gr.Button("← 左に戻る", scale=1)
+                    # 右で続けて押した回数が下限に届くまで押せない（描画のたびに切り替える）
+                    back_btn = gr.Button("← 左に戻る", scale=1, interactive=False)
 
             history_radio, preview, decide_btn = _history_area()
         _time_up_banner(ctrl)
@@ -833,13 +897,14 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
             return cells, audios, btns, nos
 
         ALL = (l_cells + l_audios + l_btns + l_nos + r_cells + r_audios + r_btns + r_nos
-               + [left_sel, right_sel, status, history_radio, confirm_box])
+               + [back_btn, left_sel, right_sel, status, history_radio, confirm_box])
 
         def render(msg, ask=False):
             lc, la, lb, ln = _grid("left", ctrl.left_paths, K, LEFT_PICK)
             rc, ra, rb, rn = _grid("right", ctrl.right_paths, POP, RIGHT_PICK)
             return (lc + la + lb + ln + rc + ra + rb + rn
-                    + [-1, [], _status(msg), gr.update(choices=ctrl.history_choices()),
+                    + [gr.update(interactive=ctrl.can_back_left()), -1, [], _status(msg),
+                       gr.update(choices=ctrl.history_choices()),
                        gr.update(visible=ask)])
 
         def keep(msg, ask=False):
@@ -934,7 +999,8 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
 # T（書いて生成する画面）
 # ======================================================================
 def build_text_blocks(ctrl: StudyController, population_size: int,
-                      method_label: Optional[str], task_keyword: Optional[str]) -> gr.Blocks:
+                      method_label: Optional[str], task_keyword: Optional[str],
+                      trial_label: Optional[str] = None) -> gr.Blocks:
     POP = population_size
     hints = load_text_hints()
     meta = getattr(ctrl.itf, "session_meta", None)
@@ -942,7 +1008,7 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
         meta["text_hints"] = hints.get("version")   # どの一覧を出したか（集計で版を分ける）
     with gr.Blocks(title="音をさがす", css=STUDY_CSS, theme=STUDY_THEME,
                    js=EXCLUSIVE_AUDIO_JS, head=FOLLOW_HEAD + BUSY_HEAD + PLAY_HEAD) as demo:
-        _header(method_label, task_keyword)
+        _header(method_label, task_keyword, trial_label)
         status = gr.Markdown(MSG["text_ready"], elem_classes=["status-line"])
 
         with gr.Row(equal_height=False):
@@ -1036,6 +1102,8 @@ def create_study_interface(
     interface: Optional[IECInterface] = None,
     min_search_seconds: float = 0.0,
     limit_seconds: float = 0.0,
+    trial_label: Optional[str] = None,
+    min_right_steps: int = MIN_RIGHT_STEPS,
     **interface_kwargs,
 ) -> Tuple[gr.Blocks, StudyController]:
     """実験用の画面を作る。
@@ -1045,6 +1113,8 @@ def create_study_interface(
     interface: テスト用。渡さなければ interface_kwargs から IECInterface を作る。
     min_search_seconds: 最低時間（秒）。最初の操作からこの時間までは「これに決める」を受け付けない。
     limit_seconds: 上限（秒）。最初の操作からこの時間を過ぎたら、画面の下に知らせを出す（打ち切りはしない）。
+    trial_label: 見出しの先頭に出す試行の番号（例「試行 1/6」）。渡すと、方法どうしが独立していることの一文も出す。
+    min_right_steps: P・N で、右へ進むたびに続けて「次の候補を出す」を押す回数の下限（既定 2）。
     """
     if mode not in ("two_axis", "text_baseline"):
         raise ValueError(f"実験用の画面は two_axis / text_baseline のみ: {mode}")
@@ -1058,9 +1128,10 @@ def create_study_interface(
         interface = IECInterface(population_size=population_size, task_keyword=task_keyword,
                                  show_directions=False, **interface_kwargs)
         interface.iec_system.ga_mode = "conditioning"
-    ctrl = StudyController(interface, n_candidates or population_size, min_search_seconds, limit_seconds)
+    ctrl = StudyController(interface, n_candidates or population_size, min_search_seconds, limit_seconds,
+                           min_right_steps=min_right_steps)
     build = build_text_blocks if mode == "text_baseline" else build_two_axis_blocks
-    demo = build(ctrl, population_size, method_label, task_keyword)
+    demo = build(ctrl, population_size, method_label, task_keyword, trial_label)
     return demo, ctrl
 
 

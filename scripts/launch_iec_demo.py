@@ -83,6 +83,13 @@ def main():
     parser.add_argument("--method_label", type=str, default=None,
                         help="画面の見出しに出す方法名（例: 方法3）。3条件では提示順で呼ぶので\n"
                              "被験者ごとに指定する。未指定なら two_axis=方法1 / text_baseline=方法2")
+    parser.add_argument("--trial_label", type=str, default=None,
+                        help="実験用画面の見出しの先頭に出す試行の番号（例: 試行 1/6）。渡すと、\n"
+                             "方法どうしが独立していることの一文も出す（練習では渡さない）")
+    parser.add_argument("--min_right_steps", type=int, default=2,
+                        help="実験用画面（P・N）で、右へ進むたびに続けて「次の候補を出す」を押す回数の\n"
+                             "下限 (既定: 2)。届くまで「← 左に戻る」を押せず、届いた区間が一度もない間は\n"
+                             "決められない。0 で制限なし")
     parser.add_argument("--port", type=int, default=8080,
                         help="サーバーポート番号 (デフォルト: 8080)")
     parser.add_argument("--share", action="store_true",
@@ -186,6 +193,8 @@ def main():
                 population_size=args.population_size,
                 n_candidates=args.n_candidates,
                 method_label=args.method_label,
+                trial_label=args.trial_label,
+                min_right_steps=args.min_right_steps,
                 task_keyword=args.task_keyword,
                 min_search_seconds=args.min_search_seconds,
                 limit_seconds=args.limit_seconds,

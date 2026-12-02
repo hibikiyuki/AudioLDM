@@ -166,8 +166,30 @@ def read_gas_url_file() -> str | None:
         pass
     return None
 
+# P・N で、右へ進むたびに続けて「次の候補を出す」を押す回数の下限（audioldm/study_ui.py の MIN_RIGHT_STEPS と同じ。
+# ここで audioldm を import すると起動が重くなるので、値を書いて画面に渡す）
+MIN_RIGHT_STEPS = 2
+
+
+def right_steps_reached(log: list[dict], need: int = MIN_RIGHT_STEPS) -> bool:
+    """右へ進んでから続けて need 回「次の候補を出す」を押した区間があるか（画面が決めるのを許すか）。"""
+    run = None
+    for e in log:
+        act = e.get("action")
+        if act == "seed_selection_choice":
+            run = 0
+        elif act == "evolve" and run is not None:
+            run += 1
+            if run >= need:
+                return True
+        elif act in ("initialization", "seed_selection", "return_to_gacha"):
+            run = None
+    return False
+
+
 def build_command(cond: str, keyword: str, label: str, args, pid: str | None = None,
-                  min_minutes: float | None = None, limit_minutes: float | None = None) -> list[str]:
+                  min_minutes: float | None = None, limit_minutes: float | None = None,
+                  trial_label: str | None = None) -> list[str]:
     min_minutes = args.min_minutes if min_minutes is None else min_minutes
     limit_minutes = args.minutes if limit_minutes is None else limit_minutes
     cmd = [sys.executable, str(LAUNCHER), "--backend", "musicldm",
@@ -177,8 +199,10 @@ def build_command(cond: str, keyword: str, label: str, args, pid: str | None = N
            "--task_keyword", keyword, "--method_label", label,
            "--participant_id", pid or args.participant_id, "--condition", cond,
            "--order", args.order, "--output_dir", args.output_dir]
+    if trial_label:
+        cmd += ["--trial_label", trial_label]
     if cond in ("P", "N"):
-        cmd += ["--mode", "two_axis", "--semantic_pool", CAPTION_POOL,
+        cmd += ["--mode", "two_axis", "--semantic_pool", CAPTION_POOL, "--min_right_steps", str(MIN_RIGHT_STEPS),
                 "--injection_band", "0.39,0.63", "--anchor_follow", str(args.anchor_follow)]
         if cond == "N":
             cmd += ["--no_feedback"]
@@ -397,7 +421,8 @@ def preflight(args, plan: list[tuple], survey: bool, env: dict) -> bool:
 # ---------------------------------------------------------------- 試行・アンケート
 
 def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, minutes: float,
-              pid: str, cmds: Commands, min_minutes: float = 0.0, show_limit: bool = True) -> dict:
+              pid: str, cmds: Commands, min_minutes: float = 0.0, show_limit: bool = True,
+              trial_label: str | None = None) -> dict:
     """画面を起動し、参加者が「これに決める」を押すまで待って止める。
 
     戻り値：{ok, decided, minutes, session_dir, check_exit}。ok=False は画面が落ちた・立ち上がらなかった。
@@ -407,7 +432,7 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
     cmds.drain()
     print("  画面を起動しています（モデルの読み込みに少しかかります。参加者のタブは自動で切り替わります）")
     proc = start_server(build_command(cond, kw, label, args, pid, min_minutes,
-                                      minutes if show_limit else 0.0), log_path, env)
+                                      minutes if show_limit else 0.0, trial_label), log_path, env)
     res = {"ok": False, "decided": False, "minutes": None, "session_dir": None, "check_exit": None}
     try:
         if not wait_for_port(args.port, proc, args.startup_timeout, cmds):
@@ -417,12 +442,14 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
         print("  参加者が「これに決める」を押すと、自動でアンケートに進みます。"
               "（打ち切るときは next、中断は quit）")
         sdir, t_first, warned = None, None, 0
+        steps_told = cond not in ("P", "N")
         marks = [(max(0.0, minutes - 1) * 60, f"残り1分です（{max(0.0, minutes - 1):g}分経過）"),
                  (minutes * 60, f"時間になりました（{minutes:g}分）。"
                   + ("画面の下に知らせを出しました。決まらなければ声をかける" if show_limit
                      else "「残した音」から1つ決めてもらう"))]
         if 0 < min_minutes < minutes:
-            marks.append((min_minutes * 60, f"{fmt_minutes(min_minutes)}たちました（ここから決められます）"))
+            marks.append((min_minutes * 60, f"{fmt_minutes(min_minutes)}たちました（時間の上では決められます"
+                                             + ("。右で2回進めるまでは決められない）" if cond in ("P", "N") else "）")))
         marks.sort()
         while True:
             if proc.poll() is not None:
@@ -440,7 +467,14 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
                 el = (datetime.now() - t_first).total_seconds()
                 while warned < len(marks) and el >= marks[warned][0]:
                     print(f"\n⏱  {marks[warned][1]}", flush=True)
+                    if marks[warned][0] == minutes * 60 and not steps_told:
+                        print(f"   ⚠ まだ右で{MIN_RIGHT_STEPS}回続けて進めていないので、決められません。"
+                              "台本 §4.2 の文を読む", flush=True)
                     warned += 1
+            if not steps_told and right_steps_reached(log):
+                steps_told = True
+                print(f"  ⏱ 右で{MIN_RIGHT_STEPS}回続けて進めました（ここから「左に戻る」と「決める」が使えます）",
+                      flush=True)
             if decided(log):
                 res["decided"] = True
                 break
@@ -512,6 +546,11 @@ def show_end(args, env, log_dir: Path, cmds: Commands) -> None:
         print("閉じました。")
 
 
+def trial_label(k: int, args) -> str:
+    """画面の見出しに出す試行の番号（例「試行 1/6」）。--only で一部だけ行うときも、全体の何番目かで数える。"""
+    return f"試行 {k}/{len(args.order) * len(args.keywords)}"
+
+
 def make_plan(order: str, keywords: list[str], only: str | None) -> list[tuple]:
     """(試行番号, お題番号, お題, 方法名, 条件) の並び。方法名はどのお題でも同じ（方法1＝order[0]）。"""
     plan = []
@@ -580,7 +619,8 @@ def main() -> int:
         ap.error("--min_minutes は 0 以上、--minutes 以下で")
     if args.dry_run:
         for k, b, kw, label, cond in plan:
-            print(f"[試行{k} / {label} / {cond}]\n  " + " ".join(build_command(cond, kw, label, args)) + "\n")
+            print(f"[試行{k} / {label} / {cond}]\n  "
+                  + " ".join(build_command(cond, kw, label, args, trial_label=trial_label(k, args))) + "\n")
         if survey:
             print("[アンケート（例：試行1の後）]\n  " + " ".join(survey_command("trial1", args)) + "\n")
         return 0
@@ -645,7 +685,8 @@ def main() -> int:
             def trial(k=k, b=b, kw=kw, label=label, cond=cond, idx=idx):
                 banner(f"試行{k}：{label}（{cond}：{COND_NAME[cond]}）　お題「{kw}」　[{idx + 1}/{len(plan)}]")
                 r = run_trial(cond, kw, label, args, env, pdir / f"server_trial{k}_{cond}.log", args.minutes,
-                              args.participant_id, cmds, min_minutes=args.min_minutes)
+                              args.participant_id, cmds, min_minutes=args.min_minutes,
+                              trial_label=trial_label(k, args))
                 if not r["ok"]:
                     raise RuntimeError(f"試行{k}の画面が止まりました")
                 records[:] = [x for x in records if x["trial"] != k]   # やり直した試行は新しいほうを残す

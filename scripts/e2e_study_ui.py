@@ -2,7 +2,7 @@
 
   HF_HOME=/tmp/huggingface_cache NUMBA_CACHE_DIR=/tmp/numba_cache python scripts/e2e_study_ui.py
 
-P で 左→右→次へ→左へ戻る→右→★→出し直し→右→決める、T で 生成→★→決める を行い、
+P で 左→右→次へ→（早すぎる左へ戻る）→次へ→左へ戻る→右→★→出し直し→右→決める、T で 生成→★→決める を行い、
 各操作の時間・状況欄の文・点検スクリプトの結果を出す。
 """
 import json, os, sys, time
@@ -23,7 +23,8 @@ demo, c = create_study_interface(
     anchor_follow=0.6, selection_feedback=True, condition="P", **common)
 print("build", round(time.time() - t0, 1), "s")
 for step, fn in [("left", lambda: c.generate_left()), ("start", lambda: c.start_right(2)),
-                 ("next", lambda: c.next_right([1, 3])), ("back", lambda: c.back_left([0])),
+                 ("next", lambda: c.next_right([1, 3])), ("back_early", lambda: c.back_left([0])),
+                 ("next2", lambda: c.next_right([2])), ("back", lambda: c.back_left([0])),
                  ("start2", lambda: c.start_right(4)), ("star", lambda: c.star("right", 5)),
                  ("redraw", lambda: c.generate_left()), ("start3", lambda: c.start_right(0)),
                  ("decide", lambda: c.decide(c.history_choices()[0], text_mode=False))]:

@@ -111,6 +111,9 @@ def main() -> int:
         st.append(c.next_right([]))             # 右で選んでいない
         dup += n_dup([1, 3])
         st.append(c.next_right([1, 3]))
+        st.append(c.back_left([4]))             # 1回進めただけで戻ろうとした（下限 2）
+        dup += n_dup([1, 3])
+        st.append(c.next_right([1, 3]))
         st.append(c.back_left([0, 1]))          # 2つ選んで戻ろうとした
         # 持ち帰る音が既に残した音と同じか（P のエリートは前の回の音そのもの）
         dup += n_dup([4])
@@ -198,7 +201,8 @@ def main() -> int:
 
     print("\n[5] 左右の切り替え")
     check("左へ戻ると右の候補は片づく", p["right_after_back"] == [])
-    check("右が片づいている間は右の★を受け付けない", p["status"][8] == MSG["star_none"])
+    check("右が片づいている間は右の★を受け付けない", p["status"][10] == MSG["star_none"])
+    check("1回進めただけでは左に戻れない", p["status"][6] == MSG["back_too_early"].format(k=1), p["status"][6])
 
     print("\n[6] T")
     tmp = tempfile.mkdtemp()
@@ -247,7 +251,8 @@ def main() -> int:
         else:
             c.generate_left()
             c.star("left", 0)
-        ch = c.history_choices()[0]
+            c.start_right(0); c.next_right([0]); c.next_right([0])   # 右の下限を満たしておく
+        ch = next(h for h in c.history_choices() if "左" in h or "生成" in h)
         early = c.decide(ch, text_mode=cond == "T")
         check(f"{cond}: 3分たつ前は決められない", early.startswith("まだ決められません") and not c.decided, early)
         c.started_at = c.started_at - __import__("datetime").timedelta(seconds=181)
@@ -280,7 +285,8 @@ def main() -> int:
     log = json.load(open(os.path.join(itf.session_dir, "interaction_log.json"), encoding="utf-8"))
     check("出したことをログに1回だけ残す", sum(e["action"] == "time_up_shown" for e in log) == 1)
     c.star("left", 0)
-    c.decide(c.history_choices()[0], text_mode=False)
+    c.start_right(0); c.next_right([0]); c.next_right([0])
+    c.decide(c.history_choices()[-1], text_mode=False)
     check("決めたら消す", c.decided and not c.time_up())
     check("帯の文は教示と同じ言い方", MSG["time_up"].startswith("時間になりました"))
 
@@ -326,6 +332,7 @@ def main() -> int:
         c.log_play("left", 0); c.log_play("left", 1); c.log_play("left", 1); c.log_play("left", 1, "stop")
         c.start_right(1)
         c.next_right([0, 2])
+        c.next_right([0])
         c.back_left([3])                       # 戻っても系統は切れない
         c.start_right(0)
         if restart_and_decide_late:
@@ -366,7 +373,8 @@ def main() -> int:
     seq = [c.needs_restart_confirm()]
     c.generate_left(); seq.append(c.needs_restart_confirm())       # 左の出し直しは確認しない
     c.start_right(0); seq.append(c.needs_restart_confirm())
-    c.next_right([1]); c.back_left([2]); seq.append(c.needs_restart_confirm())  # 戻っても続き
+    c.next_right([1]); c.next_right([1]); c.back_left([2])
+    seq.append(c.needs_restart_confirm())  # 戻っても続き
     c.log_restart_confirm("shown"); c.log_restart_confirm("no")
     c.generate_left(); seq.append(c.needs_restart_confirm())
     check("確認するのは右へ進んだ後だけ（左に戻っても続き・やり直すと解除）",
@@ -498,6 +506,78 @@ def main() -> int:
     from audioldm.iec_gradio import IECInterface
     src_init = inspect.getsource(IECInterface.__init__)
     check("上限をセッションに記録する", '"present_rms_cap_dbfs"' in src_init and '"present_a_cap_db"' in src_init)
+
+    print("\n[12] 右で続けて進める回数の下限（study_v11、P・N）と試行の番号（P・N・T）")
+    from audioldm.study_ui import MIN_RIGHT_STEPS, TRIAL_NOTE  # noqa: E402
+    check("下限の既定は 2", MIN_RIGHT_STEPS == 2)
+    runs12 = {}
+    for cond in ("P", "N"):
+        tmp = tempfile.mkdtemp()
+        _, c, itf = make(tmp, cond)
+        st, back = [], []
+        c.generate_left(); back.append(c.can_back_left())
+        st.append(c.start_right(0)); back.append(c.can_back_left())
+        c.star("right", 0)
+        st.append(c.decide(c.history_choices()[0], text_mode=False))     # 一度も届いていない
+        st.append(c.back_left([1]))
+        st.append(c.next_right([1])); back.append(c.can_back_left())
+        st.append(c.next_right([2])); back.append(c.can_back_left())
+        st.append(c.back_left([3])); back.append(c.can_back_left())
+        st.append(c.start_right(1)); back.append(c.can_back_left())     # 右へ進むたびに数え直す
+        st.append(c.back_left([0]))
+        st.append(c.generate_left())                                     # やり直しは止めない
+        c.start_right(2)
+        st.append(c.decide(c.history_choices()[-1], text_mode=False))   # 一度届いていれば決められる
+        runs12[cond] = dict(st=st, back=back, decided=c.decided, tmp=tmp, itf=itf)
+        check(f"{cond}: 戻れるのは右で2回進めた後だけ（右へ進むたびに数え直す）",
+              back == [False, False, False, True, False, False], str(back))
+        check(f"{cond}: 右に出すたびに、あと何回かを添える",
+              st[0].endswith(MSG["right_steps_left_first"].format(k=2))
+              and st[3].endswith(MSG["right_steps_left_first"].format(k=1))
+              and st[4] == MSG["right_shown"].format(n=6)
+              and st[6].endswith(MSG["right_steps_left"].format(k=2)), str([st[0], st[3], st[4], st[6]]))
+        check(f"{cond}: 届く前は決められない", st[1] == MSG["decide_before_steps"].format(m=2), st[1])
+        check(f"{cond}: 届く前の「左に戻る」は断る", st[2] == MSG["back_too_early"].format(k=2)
+              and st[7] == MSG["back_too_early"].format(k=2), str([st[2], st[7]]))
+        check(f"{cond}: 左の「候補を出す」（やり直し）は止めない", st[8] == MSG["left_shown"].format(n=6), st[8])
+        check(f"{cond}: 一度届いていれば、今の区間が届いていなくても決められる",
+              runs12[cond]["decided"] and "決めました" in st[9], st[9])
+        log = json.load(open(os.path.join(tmp, "interaction_log.json"), encoding="utf-8"))
+        check(f"{cond}: 断った操作をログに残す",
+              sum(e["action"] == "back_left_too_early" for e in log) == 2
+              and sum(e["action"] == "decide_before_steps" for e in log) == 1)
+        meta = json.load(open(os.path.join(tmp, "session_meta.json"), encoding="utf-8"))
+        check(f"{cond}: 下限をセッションに残す", meta.get("min_right_steps") == 2 and meta.get("ui") == UI_VERSION)
+        from summarize_study_logs import summarize_session as _sum3  # noqa: E402
+        r = _sum3(Path(tmp))
+        check(f"{cond}: 集計：区間ごとの回数 2+0+0・最大 2・断った回数",
+              (r["right_run_evolves"], r["max_run_evolve"], r["n_back_too_early"], r["n_decide_before_steps"])
+              == ("2+0+0", 2, 2, 1),
+              str((r["right_run_evolves"], r["max_run_evolve"], r["n_back_too_early"], r["n_decide_before_steps"])))
+    check("P と N で状況欄の文が同じ", runs12["P"]["st"] == runs12["N"]["st"])
+    hits = sorted({w for k in ("right_steps_left", "right_steps_left_first", "back_too_early", "decide_before_steps")
+                   for w in FORBIDDEN if w in MSG[k]} | {w for w in FORBIDDEN if w in TRIAL_NOTE})
+    check("新しい文に専門用語がない", not hits, str(hits))
+    _, cT, _ = make(tempfile.mkdtemp(), "T")
+    cT.generate_text("やさしいピアノ"); cT.star("text", 0)
+    check("T は下限と関係なく決められる", "決めました" in cT.decide(cT.history_choices()[0], text_mode=True))
+    for cond in ("P", "N", "T"):
+        itf = make_interface(tempfile.mkdtemp())
+        itf.iec_system = StubSystem()
+        itf.session_meta = {"condition": cond, "participant_id": "TEST", "population_size": 6}
+        mode = "text_baseline" if cond == "T" else "two_axis"
+        demo, _ = create_study_interface(mode, population_size=6, method_label="方法2", task_keyword="元気",
+                                         interface=itf, trial_label="試行 2/6")
+        md = [b.value for b in demo.blocks.values() if isinstance(b, gr.Markdown)]
+        check(f"{cond}: 見出しに試行の番号と方法名、その下に独立の一文",
+              any(v.startswith("### 試行 2/6　方法2") for v in md) and TRIAL_NOTE in md, str(md[:2]))
+        hits = sorted({w for t in texts_of(demo) for w in FORBIDDEN if w in t})
+        check(f"{cond}: 文言に専門用語がない", not hits, str(hits))
+    demo0, _, _ = make(tempfile.mkdtemp(), "P")
+    check("試行の番号を渡さなければ（練習）一文を出さない",
+          not any(isinstance(b, gr.Markdown) and b.value == TRIAL_NOTE for b in demo0.blocks.values()))
+    backs = [b for b in demo0.blocks.values() if isinstance(b, gr.Button) and b.value == "← 左に戻る"]
+    check("「← 左に戻る」は最初は押せない", len(backs) == 1 and backs[0].interactive is False)
 
     print("\n" + "=" * 56)
     print("✅ 全て成功" if ok else "❌ 失敗あり")
