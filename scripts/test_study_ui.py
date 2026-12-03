@@ -425,8 +425,15 @@ def main() -> int:
     cats = {c["id"]: c for c in hints["categories"]}
     check("5つの分類（ジャンル・楽器・テンポ・雰囲気・音の感じ）",
           list(cats) == ["genre", "instrument", "tempo", "mood", "sound"], str(list(cats)))
-    check("各分類は上位12語まで（テンポは4語）",
-          all(len(c["items"]) == (4 if k == "tempo" else hints["top_k"]) for k, c in cats.items()))
+    # 2026-12-03：12 位と同じ数の語はすべて出す（並び順で決めない）
+    def _top_ok(k, c):
+        if k == "tempo":
+            return len(c["items"]) == 4
+        n = hints["top_k"]
+        extra = c["items"][n:]
+        return len(c["items"]) >= n and all(it["count"] == c["items"][n - 1]["count"] for it in extra)
+    check("各分類は上位12語（12 位と同数の語は含める。テンポは4語）",
+          all(_top_ok(k, c) for k, c in cats.items()))
     check("雰囲気の語も出す（2026-11-25 決定）", len(cats["mood"]["items"]) > 0)
     allitems = [it for c in hints["categories"] for it in c["items"]]
     check("各語に日本語・英語・数がある", all(it["ja"] and it["en"] and it["count"] > 0 for it in allitems))

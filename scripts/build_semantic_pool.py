@@ -23,6 +23,17 @@
 
     # CLAP 埋め込みまで事前計算（要モデル。ワークステーションで実行）
     python scripts/build_semantic_pool.py --min-freq 5 --embed
+
+    # 説明文プール（実験で使うもの）を作り、埋め込みと注入帯の提案まで出す
+    python scripts/build_semantic_pool.py --source captions --embed --backend musicldm
+
+    # 作ってある埋め込みから、注入帯の提案だけを参照の取り方を変えて出す（モデル不要）
+    python scripts/build_semantic_pool.py --source captions --band-only --backend musicldm
+
+    # 注入帯の内と外にどんな説明文が来るかを、読んで確かめるための表を出す（モデル不要）
+    python scripts/build_semantic_pool.py --source captions --band-examples --backend musicldm
+
+作り直しの手順全体は docs/caption_pool_procedure.md にある。
 """
 
 from __future__ import annotations
@@ -33,6 +44,7 @@ import collections
 import csv
 import json
 import os
+import re
 import sys
 import urllib.request
 
@@ -91,12 +103,51 @@ CAPTION_BLOCK = (
     # "video game" は大半がチップチューン（音楽）なので残す
     "sound effect", "explosion", "gunshot", "baby", "cries", "groan", "barking", "dog bark",
     "engine", "laugh", "footstep", "beep", "alarm", "tv static",
+    # 音楽ではないと説明文自身が書いているもの（2026-12-02。歌声の判定を直すまでは、歌声の語でたまたま落ちていた）
+    "there is no music",
 )
 # 歌声を含む説明文の判定。MusicLDM は歌声をうまく作れず雑音になるので、既定で除く
+# （build_text_hints.py もこの語を使う。そちらはタグの語の単位で当てる）
 VOCAL_WORDS = ("vocal", "sings", "singer", "singing", " rap", "rapper", "choir", "voice", "lyrics")
+
+# 2026-12-02：判定を語の単位にし、否定の言い方を広げた。
+# 以前は部分一致で、" rap" が "rapid" に当たり（39 本）、例外が「no singer」「no vocal」「without vocals」の
+# 3 つだけだったため、「There are no voices in this song」「without any vocals」のように歌がないと
+# 書いた説明文まで落としていた（約 170 本。local/除外リスト_確認表.md の A-3）。
+# あわせて、以前の語では拾えなかった歌声・話し声の語を足した（sing・choral・chant・yodel・beatbox、
+# ナレーション・レッスンの説明・説教など。MusicLDM ではどちらも雑音になる）。
+# 誤って当たる言い方は避ける：tube screamer（エフェクター）→ screamer は入れない、talk show → talk は入れない、
+# humming noise（アンプのうなり）→ hum は入れない、voicing（和音の積み方）→ voice の活用だけにする
+VOCAL_RE = re.compile(
+    r"\b(?:vocal\w*|sings?|sung|singers?|singing|rap|raps|rapping|rapped|rappers?|choirs?|choral|"
+    r"voices?|voiced|voice-?overs?|lyrics|chants?|chanting|chanted|a cappella|acapella|beatbox\w*|yodel\w*|"
+    r"vocables?|narrat(?:es|ed|ing|or|ors)|spoken|speaks|speaking|talks|preach\w*|shout\w*|"
+    r"scream|screams|screaming|yell\w*)\b")
+# 歌声の語の直前（同じ文・読点をまたがない・3 語以内）にあれば、「歌はない」と読む語
+NEGATORS = {"no", "without", "nor", "not", "lacks", "lack", "lacking", "devoid", "absence", "absent",
+            "free", "none", "neither", "zero", "never"}
+NEG_WINDOW = 3
 
 
 def caption_has_vocals(caption: str) -> bool:
+    """説明文に歌声があると書いてあるか。
+
+    歌声の語（VOCAL_RE）が 1 つでも、否定されずに出てくれば「歌声あり」。
+    否定は、同じ文の中で、その語の直前 NEG_WINDOW 語以内（読点・セミコロンをまたがない）に
+    NEGATORS の語があるときとする（「no voices」「without any vocals」「no music nor vocals」
+    「does not have any vocals」）。「The voice does not sing any lyrics」は voice が否定されていないので歌声あり。
+    """
+    c = caption.lower().replace("’", "'").replace("n't", " not")
+    for m in VOCAL_RE.finditer(c):
+        before = re.split(r"[.!?;,:]", c[:m.start()])[-1]
+        words = re.findall(r"[a-z]+", before)[-NEG_WINDOW:]
+        if not NEGATORS.intersection(words):
+            return True
+    return False
+
+
+def caption_has_vocals_v1(caption: str) -> bool:
+    """2026-12-01 までの判定（比較・記録用。プールの作り直しには使わない）。"""
     c = caption.lower()
     if "no singer" in c or "no vocal" in c or "without vocals" in c:
         return False
@@ -125,13 +176,18 @@ def extract_captions(csv_path: Path, keep_vocals: bool) -> list:
 
 
 def suggest_band(word_emb_path: Path, cap_emb_path: Path, band=(0.50, 0.80),
-                 n_ref: int = 200, seed: int = 0) -> None:
+                 n_ref: int = 200, seed: int = 0, verbose: bool = True) -> tuple:
     """語のプールで使っている注入帯と同じ「意味」になる、説明文プールの帯を提案する。
 
-    注入帯は「c* と関連はあるが違う方向」だけを引くためのもの。説明文は文の形が共通なので
-    cos が全体に高く、語のプールの値 [0.50, 0.80] をそのまま使うと意味が変わる。
+    注入帯は「c* と関連はあるが違う方向」だけを引くためのもの。説明文どうしの cos は語どうしより
+    全体に低く（平均 0.219 対 0.296。説明文は長く具体的で互いに似にくい）、語のプールの値 [0.50, 0.80] を
+    そのまま使うと帯に入る割合が半分になる。（2026-11-04 には「文の形が共通なので cos が高い」と書いていたが、
+    測った値と逆で誤りだった。2026-12-03 に訂正）
     そこで、語のプールで帯の上下端が c* ごとの近さの分布の何パーセント点に当たるかを測り、
     説明文プールで同じパーセント点に当たる値を帯にする（分位を揃える）。
+    パーセント点は c* ごとの割合の平均で揃える。c* ごとのばらつきが大きいので、中央値では揃わない
+    （上端より近いものの数の中央値は、語のプール 2 語、説明文プール 27 本）。由来と評価は
+    docs/caption_pool_procedure.md の付録 A にある。
     """
     import torch
     import torch.nn.functional as F
@@ -163,6 +219,8 @@ def suggest_band(word_emb_path: Path, cap_emb_path: Path, band=(0.50, 0.80),
         vals_hi.append(float(torch.quantile(r, min(q_hi, 1.0))))
     c_lo, c_hi = float(np.median(vals_lo)), float(np.median(vals_hi))
     inband = ((Sc >= c_lo) & (Sc <= c_hi)).float().sum(1) / (~Sc.isnan()).sum(1)
+    if not verbose:
+        return c_lo, c_hi
 
     print("\n--- 注入帯の提案（分位を語のプールに揃える）---")
     print(f"  語のプール: 帯 [{lo:.2f}, {hi:.2f}] は、c* ごとの近さの分布の "
@@ -170,7 +228,78 @@ def suggest_band(word_emb_path: Path, cap_emb_path: Path, band=(0.50, 0.80),
     print(f"  説明文プール: 同じパーセント点 → **[{c_lo:.2f}, {c_hi:.2f}]**"
           f"（帯に入る割合 平均 {float(inband.mean()) * 100:.1f}%、"
           f"1本あたり 平均 {float(inband.mean()) * len(C):.0f} 本）")
+    print(f"  （丸める前の値 [{c_lo:.3f}, {c_hi:.3f}]）")
     print(f"  起動時: --injection_band {c_lo:.2f},{c_hi:.2f}")
+    return c_lo, c_hi
+
+
+# 実験で使っている注入帯（scripts/run_self_trial.py の --injection_band、sim_step_size.py の BAND など）
+CURRENT_BAND = (0.39, 0.63)
+
+
+def band_spread(word_emb_path: Path, cap_emb_path: Path, seeds=(0, 1, 2, 3)) -> None:
+    """注入帯の提案を、参照に使う c* の取り方（seed）を変えて出し、今の帯を変えるべきかの材料にする。
+
+    提案は無作為に選んだ 200 本の c* から求めるので、選び方で ±0.01〜0.03 動く。
+    今の帯がこの動きの範囲に入っていれば、作り直したプールでも帯は変えない（docs/caption_pool_procedure.md の手順 5）。
+    """
+    suggest_band(word_emb_path, cap_emb_path, seed=seeds[0])
+    rows = [(sd, *suggest_band(word_emb_path, cap_emb_path, seed=sd, verbose=False)) for sd in seeds]
+    print("\n--- 参照の取り方を変えたときの提案 ---")
+    for sd, lo, hi in rows:
+        print(f"  seed {sd}: [{lo:.3f}, {hi:.3f}]")
+    los, his = [r[1] for r in rows], [r[2] for r in rows]
+    lo_rng, hi_rng = (min(los), max(los)), (min(his), max(his))
+    print(f"  下端 {lo_rng[0]:.3f}〜{lo_rng[1]:.3f}、上端 {hi_rng[0]:.3f}〜{hi_rng[1]:.3f}")
+    # 丸め（小数 2 桁）の分 0.005 を許す
+    ok = (lo_rng[0] - 0.005 <= CURRENT_BAND[0] <= lo_rng[1] + 0.005
+          and hi_rng[0] - 0.005 <= CURRENT_BAND[1] <= hi_rng[1] + 0.005)
+    print(f"  今の帯 [{CURRENT_BAND[0]:.2f}, {CURRENT_BAND[1]:.2f}]："
+          + ("提案の動きの範囲に入っている → 変えない" if ok
+             else "提案の動きの範囲から外れている → 帯を変えるか検討する（手順 5）"))
+
+
+def band_examples(cap_emb_path: Path, out_path: Path, n_ref: int = 5, seed: int = 0,
+                  band=CURRENT_BAND) -> None:
+    """注入帯の内と外に、どんな説明文が来るかを書き出す（人が読んで帯の意味を確かめるため）。
+
+    無作為に選んだ n_ref 本の c* について、近さの段ごとに説明文を 2 本ずつ示す。
+    確かめる点：帯の上より上は「ほぼ同じ曲」、帯の中は「関連はあるが違う曲」、
+    帯の下より下は「別のジャンル・別の楽器編成」になっているか。
+    """
+    import torch
+    import torch.nn.functional as F
+
+    d = torch.load(cap_emb_path, map_location="cpu", weights_only=False)
+    terms = d["terms"]
+    E = F.normalize(d["embeddings"].reshape(len(terms), -1).float(), dim=-1)
+    rng = np.random.default_rng(seed)
+    lo, hi = band
+    tiers = [(f"帯より上（{hi:.2f} 超）：近すぎる", hi, 1.01),
+             (f"帯の上端付近（{hi - 0.05:.2f}〜{hi:.2f}）", hi - 0.05, hi),
+             (f"帯の中ほど（{(lo + hi) / 2 - 0.03:.2f}〜{(lo + hi) / 2 + 0.03:.2f}）", (lo + hi) / 2 - 0.03, (lo + hi) / 2 + 0.03),
+             (f"帯の下端付近（{lo:.2f}〜{lo + 0.05:.2f}）", lo, lo + 0.05),
+             (f"帯より下（{lo - 0.10:.2f}〜{lo:.2f}）：遠すぎる", lo - 0.10, lo),
+             ("ずっと下（0.20 未満）", -1.0, 0.20)]
+    L = [f"# 注入帯 [{lo:.2f}, {hi:.2f}] の内と外の例", "",
+         f"プール：{cap_emb_path}（{len(terms):,} 本）。c* を {n_ref} 本、seed {seed} で無作為に選んだ。",
+         "作成：`python scripts/build_semantic_pool.py --source captions --band-examples --backend musicldm`", "",
+         "確かめる点：帯より上は「ほぼ同じ曲」、帯の中は「関連はあるが違う曲」、帯より下は「別のジャンル・別の楽器編成」になっているか。", ""]
+    for r in rng.choice(len(terms), n_ref, replace=False):
+        sims = (E @ E[r]).numpy()
+        sims[r] = np.nan
+        inband = int(np.nansum((sims >= lo) & (sims <= hi)))
+        L += [f"## c*：{terms[r]}", "", f"帯に入る説明文：{inband} 本（プールの {inband / (len(terms) - 1) * 100:.1f}%）", ""]
+        for name, a, b in tiers:
+            idx = [i for i in np.where((sims > a) & (sims <= b))[0]]
+            L.append(f"**{name}**：{len(idx)} 本")
+            L.append("")
+            for i in rng.choice(idx, min(2, len(idx)), replace=False) if idx else []:
+                L.append(f"- （{sims[i]:.2f}）{terms[i]}")
+            L.append("")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(L) + "\n", encoding="utf-8")
+    print(f"書き出した：{out_path}")
 
 
 def download(url: str, dest: Path) -> Path:
@@ -232,6 +361,12 @@ def main() -> int:
                          "短い語は素朴なプロンプトと同じ種類で、いくつ混ぜても作り込んだ文章の条件に届かない\n"
                          "（CLAP 上で5語混ぜて 0.75〜0.81、説明文なら 0.85〜0.90）。説明文プールなら、\n"
                          "利用者は何も書かずに作り込みの水準の条件から探索できる")
+    ap.add_argument("--band-only", action="store_true",
+                    help="（captions のみ）プールを作らず、作ってある埋め込みから注入帯の提案だけを出す（モデル不要）")
+    ap.add_argument("--band-examples", action="store_true",
+                    help="（captions のみ）注入帯の内と外の説明文の例を local/注入帯_例.md に書き出す（モデル不要）")
+    ap.add_argument("--band-seeds", default="0,1,2,3",
+                    help="--band-only で参照の取り方を変える seed（カンマ区切り）")
     ap.add_argument("--keep-vocals", action="store_true",
                     help="（captions のみ）歌声を含む説明文も残す。既定は除く（MusicLDM は歌声を作れない）")
     args = ap.parse_args()
@@ -242,6 +377,23 @@ def main() -> int:
     print("=" * 64)
     print(" 意味方向プールの構築（MusicCaps）")
     print("=" * 64)
+
+    if args.band_examples:
+        from audioldm.prompt_pool import pool_embeddings_path
+        cap_emb = Path(pool_embeddings_path(str(args.out_dir / "semantic_pool_captions.json"), args.backend))
+        band_examples(cap_emb, Path("local/注入帯_例.md"))
+        return 0
+
+    if args.band_only:
+        from audioldm.prompt_pool import pool_embeddings_path
+        word_emb = Path(pool_embeddings_path(str(args.out_dir / "semantic_pool.json"), args.backend))
+        cap_emb = Path(pool_embeddings_path(str(args.out_dir / "semantic_pool_captions.json"), args.backend))
+        for pth in (word_emb, cap_emb):
+            if not pth.exists():
+                print(f"❌ 埋め込みが無い：{pth}（--embed で作る）")
+                return 1
+        band_spread(word_emb, cap_emb, tuple(int(x) for x in args.band_seeds.split(",")))
+        return 0
 
     csv_path = download(MUSICCAPS_URL, cache_dir / "musiccaps-public.csv")
     if args.source == "captions":

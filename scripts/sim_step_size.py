@@ -246,6 +246,8 @@ SETS = {
                 ("変異をばらけさせる（P）", {**BASE, "div_mut": True}),
                 ("両方ばらけさせる", {**BASE, "div_inj": True, "div_mut": True})],
 }
+# 説明文プールを作り直したときの確かめ（docs/caption_pool_procedure.md の手順 8）。parity の主要 3 設定（v5・v6・今の設定）
+SETS["parity_main"] = SETS["parity"][:3]
 CONFIGS = [
     ("今の設定", dict(ext=(1.1, 1.5), mu=(0.15, 0.35), inj=0.4)),
     ("外挿を強く", dict(ext=(1.5, 2.5), mu=(0.15, 0.35), inj=0.4)),
@@ -264,8 +266,14 @@ def main():
     ap.add_argument("--betas", default="0.0,0.35")
     ap.add_argument("--policies", default="none,mixed")
     ap.add_argument("--gamma", type=float, default=None, help="未指定なら診断の値に合わせて決める")
-    ap.add_argument("--set", default="step", help="step（1回目：1歩の大きさ）/ mutation / follow / diverse / 組み合わせはカンマ区切り")
+    ap.add_argument("--pool", type=Path, default=None,
+                    help="説明文プールの埋め込み（.pt）。未指定なら実験で使うもの。作り直す前のプールと比べるときに渡す")
+    ap.add_argument("--set", default="step", help="step（1回目：1歩の大きさ）/ mutation / parity / parity_main / follow / diverse / 組み合わせはカンマ区切り")
     args = ap.parse_args()
+    if args.pool is not None:
+        global POOL
+        POOL = args.pool.resolve()
+    print(f"プール：{POOL}")
 
     E, T = load()
     gamma = calibrate_gamma(E) if args.gamma is None else args.gamma

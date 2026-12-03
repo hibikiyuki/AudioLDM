@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_text_hints as bth  # noqa: E402
 from build_semantic_pool import (BLOCK_EXACT, BLOCK_SUBSTRINGS, CAPTION_BLOCK,  # noqa: E402
-                                 VOCAL_WORDS, caption_has_vocals)
+                                 VOCAL_WORDS, VOCAL_RE, NEGATORS, NEG_WINDOW, caption_has_vocals,
+                                 caption_has_vocals_v1)
 
 OUT_HINTS = ROOT / "local" / "言葉のヒント_対応表.md"
 OUT_EXCL = ROOT / "local" / "除外リスト_確認表.md"
@@ -149,8 +150,8 @@ def report_exclusions() -> str:
     L.append("")
     L.append("| リスト | 使い道 | 実験への効き方 |")
     L.append("|---|---|---|")
-    L.append("| `CAPTION_BLOCK` | 説明文プール（MusicCaps の説明文 → 1,555 文） | **P・N の候補の元**（出発点・変異・注入）。落とした文は P・N に出てこない |")
-    L.append("| `VOCAL_WORDS`（と例外の言い方） | 同上。歌声のある説明文を落とす | 同上 |")
+    L.append(f"| `CAPTION_BLOCK` | 説明文プール（MusicCaps の説明文 → {len(pool):,} 文） | **P・N の候補の元**（出発点・変異・注入）。落とした文は P・N に出てこない |")
+    L.append("| `VOCAL_RE`・`NEGATORS`（歌声の判定） | 同上。歌声・話し声のある説明文を落とす | 同上 |")
     L.append("| `BLOCK_SUBSTRINGS`・`BLOCK_EXACT` | 語のプール（以前の版の方向語）と、**T の言葉のヒント** | 今の P・N には効かない（P・N は説明文プールを使う：`run_self_trial.py` の `CAPTION_POOL`）。T のヒントに出る語に効く |")
     L.append("| `EXCLUDE`（build_text_hints.py） | T の言葉のヒントだけ | 2026-11-25 に足した |")
     L.append("")
@@ -166,7 +167,8 @@ def report_exclusions() -> str:
              f"`CAPTION_BLOCK` で −{len(blocked_idx):,} → 歌声で −{len(vocal_idx):,} → "
              f"{len(kept):,} 本 → 同じ文を1つにして {len(set(kept)):,} 文（プールの実物は {len(pool):,} 文）")
     L.append("")
-    L.append("判定：説明文を小文字にして、語が**どこかに含まれていれば**落とす（部分一致）。")
+    L.append("判定：`CAPTION_BLOCK` は、説明文を小文字にして、語が**どこかに含まれていれば**落とす（部分一致）。"
+             "歌声は語の単位で判定する（A-2）。")
     L.append("")
     L.append("### A-1. `CAPTION_BLOCK`（録音の質・音楽でない音）")
     L.append("")
@@ -183,53 +185,46 @@ def report_exclusions() -> str:
         ex = "<br>".join(snippet(caps_nonempty[i], b) for i in ex_idx)
         L.append(f"| `{b}` | {len(hit)} | {len(only)} | {'⚠ ' + str(len(partial)) if partial else ''} | {ex} |")
     L.append("")
-    L.append("### A-2. 歌声（`VOCAL_WORDS`）")
+    L.append("### A-2. 歌声・話し声（`VOCAL_RE`。2026-12-02 から）")
     L.append("")
-    L.append("説明文に「no singer」「no vocal」「without vocals」があれば、歌声の語があっても残す（歌がないと書いてあるため）。")
+    L.append(f"歌声・話し声の語（`VOCAL_RE`）が、**語の単位で**1つでも否定されずに出てくれば落とす。"
+             f"否定は、同じ文の中で、その語の直前 {NEG_WINDOW} 語以内（読点・セミコロンをまたがない）に "
+             f"{'・'.join(sorted(NEGATORS))} のどれかがあるとき（「no voices」「without any vocals」「does not have any vocals」）。")
     L.append("")
-    exc = sum(1 for c in low if "no singer" in c or "no vocal" in c or "without vocals" in c)
-    L.append(f"この例外で残した説明文：{exc} 本（`CAPTION_BLOCK` で落ちたものを含む）")
+    L.append("当たった語（落とした説明文の中で、否定されずに出てきた語。1本に複数あれば複数数える）：")
     L.append("")
-    L.append("| 語 | 当たった | ⚠ | 例 |")
-    L.append("|---|---:|:---:|---|")
-    for w in VOCAL_WORDS:
-        hit = [i for i, c in enumerate(low) if w in c and i not in blocked_idx]
-        partial = [i for i in hit if in_word(low[i], w)]
-        ex_idx = (partial[:1] + [i for i in hit if i not in partial][:N_EX - 1]) if partial else hit[:N_EX - 1]
-        ex = "<br>".join(snippet(caps_nonempty[i], w.strip()) for i in ex_idx)
-        L.append(f"| `{w}` | {len(hit)} | {'⚠ ' + str(len(partial)) if partial else ''} | {ex} |")
+    hits = Counter()
+    for i in sorted(vocal_idx):
+        c = caps_nonempty[i].lower().replace("’", "'").replace("n't", " not")
+        for m in VOCAL_RE.finditer(c):
+            before = re.split(r"[.!?;,:]", c[:m.start()])[-1]
+            if not NEGATORS.intersection(re.findall(r"[a-z]+", before)[-NEG_WINDOW:]):
+                hits[m.group(0)] += 1
+    L.append("、".join(f"{w}({n})" for w, n in hits.most_common()))
     L.append("")
 
-    # ---- A-3. 歌声の判定で、歌のない曲まで落としている疑い（推定）
-    neg = re.compile(r"(no|without( any)?|not any|devoid of|absence of|lacks?|free of)\s+(\w+\s+){0,2}"
-                     r"(vocals?|voices?|singers?|singing|lyrics|vocalists?)")
-    word = re.compile(r"\b(vocals?|vocalists?|vocali[sz]ations?|vocali[sz]ing|sings?|singers?|singing|rap|raps|"
-                      r"rapping|rappers?|choirs?|voices?|lyrics)\b")
-    removed = [caps_nonempty[i] for i in sorted(vocal_idx)]
-    fp_part = [c for c in removed if not word.search(c.lower())]
-    fp_neg = [c for c in removed if word.search(c.lower()) and not word.search(neg.sub(" ", c.lower()))]
-    L.append("### A-3. 歌声の判定で、歌のない曲まで落としている疑い（推定）")
+    # ---- A-3. 2026-12-01 までの判定との違い
+    v1_idx = {i for i, c in enumerate(caps_nonempty) if i not in blocked_idx and caption_has_vocals_v1(c)}
+    added = sorted({caps_nonempty[i] for i in v1_idx - vocal_idx})
+    dropped = sorted({caps_nonempty[i] for i in vocal_idx - v1_idx})
+    L.append("### A-3. 2026-12-01 までの判定との違い")
     L.append("")
-    L.append(f"歌声で落とした {len(vocal_idx):,} 本を、語の単位と否定の言い方で見直した推定（正規表現による。1本ずつは確かめていない）。")
+    L.append("以前の判定は部分一致で、\" rap\" が \"rapid\" に当たり、否定の言い方が「no singer」「no vocal」「without vocals」の"
+             "3つだけだった。そのため「There are no voices in this song」のような歌のない説明文まで落とし、"
+             "逆に「soprano singer」は「no singer」を含むので残していた。また sing・choral・chant・ナレーションなどを拾えていなかった。")
     L.append("")
-    L.append(f"- **単語の一部に当たっただけ**：{len(fp_part)} 本。ほとんどが \" rap\" が \"rapid\"・\"rapidly\" に当たったもの")
-    L.append(f"- **「歌はない」と書いてあるのに落ちた**：{len(fp_neg)} 本。例外の言い方が「no singer」「no vocal」「without vocals」の3つだけで、"
-             "「There are no voices in this song」「without any vocals」などを拾えていない")
+    L.append(f"- **新たに残す**：{len(added)} 本（ほとんどが楽器だけの曲。ハープ・チェロ・チェンバロ・ディジュリドゥ・ギターの独奏など）")
+    L.append(f"- **新たに落とす**：{len(dropped)} 本（ナレーション・楽器のレッスンの説明・ヨーデル・ビートボックス・合唱・観客の叫び声など）")
     L.append("")
-    L.append(f"合わせて約 {len(fp_part) + len(fp_neg)} 本。入れればプールは 1,555 文から 1 割強増える。"
-             "P と N は同じプールを使うので、P と N の比較を片方だけ有利にするものではない。"
-             "ただ、楽器だけの曲（ハープ・チェロのソロなど）の文がまとまって抜けている可能性がある。")
+    L.append("例（新たに残す）：")
     L.append("")
-    L.append("例（単語の一部）：")
+    for c in added[:5]:
+        L.append(f"- {c[:200]}")
     L.append("")
-    for c in fp_part[:3]:
-        L.append(f"- {snippet(c, 'rap')}")
+    L.append("例（新たに落とす）：")
     L.append("")
-    L.append("例（歌はないと書いてある）：")
-    L.append("")
-    for c in fp_neg[:5]:
-        m = re.search(r"(no|without)[^.]{0,30}(voices?|vocals?|singers?|singing|lyrics)", c, re.I)
-        L.append(f"- {snippet(c, m.group(0)) if m else c[:200]}")
+    for c in dropped[:5]:
+        L.append(f"- {c[:200]}")
     L.append("")
 
     # ---- B. 語の除外リスト（ヒント）

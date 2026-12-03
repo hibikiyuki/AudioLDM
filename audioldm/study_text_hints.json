@@ -1,9 +1,10 @@
 {
- "version": "text_hints_v1",
+ "version": "text_hints_v3",
  "source": "google/MusicCaps aspect_list（説明文プールに入っている曲だけ）",
  "source_license": "CC BY-SA 4.0",
- "n_songs": 1555,
+ "n_songs": 1714,
  "top_k": 12,
+ "ties": "include_all",
  "audit_min": 15,
  "template": "（ジャンル）の曲。（楽器）が鳴っている。テンポは（速さ）。（雰囲気）な感じ。",
  "categories": [
@@ -14,7 +15,7 @@
     {
      "ja": "クラシック",
      "en": "classical",
-     "count": 135,
+     "count": 137,
      "tags": [
       "classical",
       "classical music",
@@ -25,7 +26,7 @@
     {
      "ja": "電子音楽",
      "en": "electronic music",
-     "count": 78,
+     "count": 82,
      "tags": [
       "electronic music",
       "electronic",
@@ -35,7 +36,7 @@
     {
      "ja": "ダンス音楽",
      "en": "dance music",
-     "count": 73,
+     "count": 79,
      "tags": [
       "dance",
       "dance music",
@@ -44,22 +45,22 @@
      ]
     },
     {
+     "ja": "ロック",
+     "en": "rock",
+     "count": 61,
+     "tags": [
+      "rock",
+      "rock music"
+     ]
+    },
+    {
      "ja": "映画音楽",
      "en": "movie soundtrack",
-     "count": 61,
+     "count": 60,
      "tags": [
       "movie soundtrack",
       "movie music",
       "documentary soundtrack"
-     ]
-    },
-    {
-     "ja": "ロック",
-     "en": "rock",
-     "count": 60,
-     "tags": [
-      "rock",
-      "rock music"
      ]
     },
     {
@@ -74,10 +75,19 @@
     {
      "ja": "EDM",
      "en": "EDM",
-     "count": 39,
+     "count": 42,
      "tags": [
       "edm",
       "electronic dance music"
+     ]
+    },
+    {
+     "ja": "フォーク音楽",
+     "en": "folk",
+     "count": 41,
+     "tags": [
+      "folk music",
+      "folk"
      ]
     },
     {
@@ -89,18 +99,9 @@
      ]
     },
     {
-     "ja": "フォーク音楽",
-     "en": "folk",
-     "count": 36,
-     "tags": [
-      "folk music",
-      "folk"
-     ]
-    },
-    {
      "ja": "DJ ミックス",
      "en": "DJ mix",
-     "count": 33,
+     "count": 35,
      "tags": [
       "dj",
       "dj mixer"
@@ -117,7 +118,7 @@
     {
      "ja": "カントリー",
      "en": "country",
-     "count": 29,
+     "count": 28,
      "tags": [
       "country music",
       "country"
@@ -143,7 +144,7 @@
     {
      "ja": "ベースギター",
      "en": "bass",
-     "count": 194,
+     "count": 215,
      "tags": [
       "bass guitar",
       "e-bass",
@@ -155,7 +156,7 @@
     {
      "ja": "エレキギター",
      "en": "electric guitar",
-     "count": 179,
+     "count": 190,
      "tags": [
       "electric guitar",
       "e-guitar",
@@ -168,18 +169,19 @@
     {
      "ja": "ドラム",
      "en": "drums",
-     "count": 174,
+     "count": 184,
      "tags": [
       "acoustic drums",
       "drums",
       "steady drumming",
-      "steady drumming rhythm"
+      "steady drumming rhythm",
+      "drum solo"
      ]
     },
     {
      "ja": "弦楽器",
      "en": "strings",
-     "count": 135,
+     "count": 145,
      "tags": [
       "strings",
       "string section",
@@ -192,7 +194,7 @@
     {
      "ja": "ピアノ",
      "en": "piano",
-     "count": 121,
+     "count": 125,
      "tags": [
       "piano",
       "acoustic piano",
@@ -202,7 +204,7 @@
     {
      "ja": "電子ドラム",
      "en": "electronic drums",
-     "count": 98,
+     "count": 100,
      "tags": [
       "electronic drums",
       "digital drums",
@@ -212,7 +214,7 @@
     {
      "ja": "キーボード",
      "en": "keyboard",
-     "count": 95,
+     "count": 93,
      "tags": [
       "keyboard",
       "keyboard harmony",
@@ -222,26 +224,15 @@
     {
      "ja": "アコースティックギター",
      "en": "acoustic guitar",
-     "count": 82,
+     "count": 89,
      "tags": [
       "acoustic guitar"
      ]
     },
     {
-     "ja": "オーケストラ",
-     "en": "orchestra",
-     "count": 82,
-     "tags": [
-      "orchestra",
-      "orchestral",
-      "philharmonic orchestra",
-      "conductor"
-     ]
-    },
-    {
      "ja": "シンセサイザー",
      "en": "synthesizer",
-     "count": 80,
+     "count": 88,
      "tags": [
       "synth",
       "synthesiser arrangement",
@@ -251,32 +242,40 @@
      ]
     },
     {
+     "ja": "打楽器",
+     "en": "percussion",
+     "count": 84,
+     "tags": [
+      "percussion"
+     ]
+    },
+    {
+     "ja": "オーケストラ",
+     "en": "orchestra",
+     "count": 84,
+     "tags": [
+      "orchestra",
+      "orchestral",
+      "philharmonic orchestra",
+      "conductor"
+     ]
+    },
+    {
      "ja": "バイオリン",
      "en": "violin",
-     "count": 76,
+     "count": 83,
      "tags": [
       "violin",
       "violins",
       "fiddle",
       "violin harmony"
      ]
-    },
-    {
-     "ja": "ギター",
-     "en": "guitar",
-     "count": 71,
-     "tags": [
-      "guitar solo",
-      "guitar lead",
-      "guitar accompaniment",
-      "guitar"
-     ]
     }
    ],
    "dropped": [
+    "ギター",
     "ウッドベース",
     "シンセベース",
-    "打楽器",
     "チェロ",
     "フルート",
     "クラリネット",
@@ -300,7 +299,9 @@
     "ベル",
     "ティンパニ",
     "ホルン",
-    "バスドラム"
+    "バスドラム",
+    "マリンバ",
+    "シェイカー"
    ]
   },
   {
@@ -310,7 +311,7 @@
     {
      "ja": "遅いテンポ",
      "en": "slow tempo",
-     "count": 175,
+     "count": 213,
      "tags": [
       "slow tempo"
      ]
@@ -318,7 +319,7 @@
     {
      "ja": "中くらいのテンポ",
      "en": "medium tempo",
-     "count": 238,
+     "count": 283,
      "tags": [
       "medium tempo",
       "moderate tempo"
@@ -327,7 +328,7 @@
     {
      "ja": "やや速いテンポ",
      "en": "medium fast tempo",
-     "count": 79,
+     "count": 76,
      "tags": [
       "medium to uptempo",
       "medium fast tempo"
@@ -336,7 +337,7 @@
     {
      "ja": "速いテンポ",
      "en": "fast tempo",
-     "count": 224,
+     "count": 237,
      "tags": [
       "fast tempo",
       "uptempo"
@@ -350,25 +351,25 @@
    "label": "雰囲気",
    "items": [
     {
-     "ja": "感情がこもった",
-     "en": "emotional",
-     "count": 130,
-     "tags": [
-      "emotional"
-     ]
-    },
-    {
      "ja": "エネルギッシュ",
      "en": "energetic",
-     "count": 126,
+     "count": 133,
      "tags": [
       "energetic"
      ]
     },
     {
+     "ja": "感情がこもった",
+     "en": "emotional",
+     "count": 128,
+     "tags": [
+      "emotional"
+     ]
+    },
+    {
      "ja": "グルーヴ感のある",
      "en": "groovy",
-     "count": 117,
+     "count": 116,
      "tags": [
       "groovy",
       "groovy rhythm",
@@ -378,74 +379,83 @@
     {
      "ja": "情熱的",
      "en": "passionate",
-     "count": 84,
+     "count": 81,
      "tags": [
       "passionate"
      ]
     },
     {
-     "ja": "威勢のいい",
-     "en": "spirited",
-     "count": 77,
-     "tags": [
-      "spirited"
-     ]
-    },
-    {
      "ja": "落ち着いた",
      "en": "calm",
-     "count": 77,
+     "count": 78,
      "tags": [
       "calming",
       "calm"
      ]
     },
     {
-     "ja": "にぎやか",
-     "en": "lively",
-     "count": 66,
+     "ja": "威勢のいい",
+     "en": "spirited",
+     "count": 71,
      "tags": [
-      "lively"
-     ]
-    },
-    {
-     "ja": "安らぐ",
-     "en": "soothing",
-     "count": 62,
-     "tags": [
-      "soothing"
+      "spirited"
      ]
     },
     {
      "ja": "アップビート",
      "en": "upbeat",
-     "count": 61,
+     "count": 69,
      "tags": [
       "upbeat"
      ]
     },
     {
+     "ja": "にぎやか",
+     "en": "lively",
+     "count": 67,
+     "tags": [
+      "lively"
+     ]
+    },
+    {
+     "ja": "心がなごむ",
+     "en": "soothing",
+     "count": 61,
+     "tags": [
+      "soothing"
+     ]
+    },
+    {
      "ja": "陽気",
      "en": "cheerful",
-     "count": 59,
+     "count": 58,
      "tags": [
       "cheerful"
      ]
     },
     {
-     "ja": "わくわくする",
-     "en": "exciting",
-     "count": 55,
+     "ja": "激しい",
+     "en": "intense",
+     "count": 56,
      "tags": [
-      "exciting"
+      "intense"
      ]
     },
     {
-     "ja": "激しい",
-     "en": "intense",
+     "ja": "ハッピー",
+     "en": "happy",
      "count": 54,
      "tags": [
-      "intense"
+      "happy",
+      "happy mood"
+     ]
+    },
+    {
+     "ja": "くつろげる",
+     "en": "relaxing",
+     "count": 54,
+     "tags": [
+      "relaxing"
      ]
     }
    ],
@@ -453,16 +463,15 @@
     "踊れる",
     "生き生きした",
     "活気のある",
-    "楽しげ",
     "喜びにあふれた",
     "前向き",
     "高揚感のある",
+    "わくわくする",
     "熱のこもった",
     "若々しい",
     "遊び心のある",
     "弾むような",
     "穏やか",
-    "くつろげる",
     "まろやか",
     "のんびりした",
     "優しい",
@@ -505,9 +514,25 @@
    "label": "音の感じ",
    "items": [
     {
+     "ja": "ライブ演奏",
+     "en": "live performance",
+     "count": 156,
+     "tags": [
+      "live performance",
+      "live performances",
+      "live recording",
+      "live audience",
+      "live concert",
+      "live music",
+      "live",
+      "live show",
+      "live in concert"
+     ]
+    },
+    {
      "ja": "楽器ひとつだけ",
      "en": "single instrument",
-     "count": 83,
+     "count": 152,
      "tags": [
       "single instrument",
       "no other instruments",
@@ -515,9 +540,17 @@
      ]
     },
     {
+     "ja": "打楽器なし",
+     "en": "no percussion",
+     "count": 71,
+     "tags": [
+      "no percussion"
+     ]
+    },
+    {
      "ja": "大きい音",
      "en": "loud",
-     "count": 48,
+     "count": 50,
      "tags": [
       "loud"
      ]
@@ -532,27 +565,27 @@
      ]
     },
     {
-     "ja": "メロディアス",
-     "en": "melodic",
-     "count": 42,
-     "tags": [
-      "melodic",
-      "melodious"
-     ]
-    },
-    {
      "ja": "残響が多い",
      "en": "reverb",
-     "count": 40,
+     "count": 41,
      "tags": [
       "reverb",
       "echoes"
      ]
     },
     {
+     "ja": "メロディアス",
+     "en": "melodic",
+     "count": 41,
+     "tags": [
+      "melodic",
+      "melodious"
+     ]
+    },
+    {
      "ja": "ジャムセッション",
      "en": "jam session",
-     "count": 36,
+     "count": 37,
      "tags": [
       "jam"
      ]
@@ -566,14 +599,6 @@
      ]
     },
     {
-     "ja": "打楽器なし",
-     "en": "no percussion",
-     "count": 27,
-     "tags": [
-      "no percussion"
-     ]
-    },
-    {
      "ja": "ミニマル",
      "en": "minimalist",
      "count": 24,
@@ -584,7 +609,7 @@
     {
      "ja": "迫力のある音",
      "en": "sonic power",
-     "count": 18,
+     "count": 21,
      "tags": [
       "sonic power"
      ]
@@ -596,17 +621,10 @@
      "tags": [
       "rich"
      ]
-    },
-    {
-     "ja": "シンプル",
-     "en": "simple",
-     "count": 16,
-     "tags": [
-      "simple"
-     ]
     }
    ],
    "dropped": [
+    "シンプル",
     "同じ旋律のくり返し",
     "ビブラート",
     "脈打つような",
