@@ -70,7 +70,7 @@ SELF_MAX = 0.999           # c* 自身（と同一文）は除く
 PRESENT_S = 5.12
 DDIM, GUIDANCE = 50, 2.5
 MIN_N = 20
-CURRENT_BAND = (0.39, 0.63)
+CURRENT_BAND = (0.39, 0.63)   # 測った時点で使っていた帯（報告で比べるため。2026-12-05 に [-1, 0.7] へ替えた）
 
 
 def bin_label(b):

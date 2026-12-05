@@ -233,15 +233,19 @@ def suggest_band(word_emb_path: Path, cap_emb_path: Path, band=(0.50, 0.80),
     return c_lo, c_hi
 
 
-# 実験で使っている注入帯（scripts/run_self_trial.py の --injection_band、sim_step_size.py の BAND など）
-CURRENT_BAND = (0.39, 0.63)
+# 実験で使っている注入帯（scripts/run_self_trial.py の --injection_band、sim_step_size.py の BAND など）。
+# 2026-12-05 に [0.39, 0.63]（分位合わせ）から [-1, 0.7]（上端は音の変化量、下端は聴取で置かない）に替えた。
+# docs/caption_pool_procedure.md 付録 A.7
+CURRENT_BAND = (-1.0, 0.7)
+OLD_BAND = (0.39, 0.63)     # 分位合わせで決めていた帯（付録 A.4。--band-only はこの由来を再現する）
 
 
 def band_spread(word_emb_path: Path, cap_emb_path: Path, seeds=(0, 1, 2, 3)) -> None:
-    """注入帯の提案を、参照に使う c* の取り方（seed）を変えて出し、今の帯を変えるべきかの材料にする。
+    """分位合わせによる帯の提案を、参照に使う c* の取り方（seed）を変えて出す。
 
-    提案は無作為に選んだ 200 本の c* から求めるので、選び方で ±0.01〜0.03 動く。
-    今の帯がこの動きの範囲に入っていれば、作り直したプールでも帯は変えない（docs/caption_pool_procedure.md の手順 5）。
+    2026-12-05 までは、この提案の動きの範囲に今の帯が入るかで帯を変えるかを決めていた。今の帯 [-1, 0.7] は
+    分位合わせで決めたものではない（付録 A.7）ので、この出力は旧い帯 [0.39, 0.63] の由来（付録 A.4）を
+    再現する記録としてだけ使う。
     """
     suggest_band(word_emb_path, cap_emb_path, seed=seeds[0])
     rows = [(sd, *suggest_band(word_emb_path, cap_emb_path, seed=sd, verbose=False)) for sd in seeds]
@@ -252,20 +256,21 @@ def band_spread(word_emb_path: Path, cap_emb_path: Path, seeds=(0, 1, 2, 3)) -> 
     lo_rng, hi_rng = (min(los), max(los)), (min(his), max(his))
     print(f"  下端 {lo_rng[0]:.3f}〜{lo_rng[1]:.3f}、上端 {hi_rng[0]:.3f}〜{hi_rng[1]:.3f}")
     # 丸め（小数 2 桁）の分 0.005 を許す
-    ok = (lo_rng[0] - 0.005 <= CURRENT_BAND[0] <= lo_rng[1] + 0.005
-          and hi_rng[0] - 0.005 <= CURRENT_BAND[1] <= hi_rng[1] + 0.005)
-    print(f"  今の帯 [{CURRENT_BAND[0]:.2f}, {CURRENT_BAND[1]:.2f}]："
-          + ("提案の動きの範囲に入っている → 変えない" if ok
-             else "提案の動きの範囲から外れている → 帯を変えるか検討する（手順 5）"))
+    ok = (lo_rng[0] - 0.005 <= OLD_BAND[0] <= lo_rng[1] + 0.005
+          and hi_rng[0] - 0.005 <= OLD_BAND[1] <= hi_rng[1] + 0.005)
+    print(f"  旧い帯 [{OLD_BAND[0]:.2f}, {OLD_BAND[1]:.2f}]："
+          + ("提案の動きの範囲に入っている" if ok else "提案の動きの範囲から外れている"))
+    print(f"  今の帯 [{CURRENT_BAND[0]:g}, {CURRENT_BAND[1]:g}] は分位合わせで決めたものではない（付録 A.7）。"
+          "帯を変えるかどうかは手順 5 の基準で決める")
 
 
 def band_examples(cap_emb_path: Path, out_path: Path, n_ref: int = 5, seed: int = 0,
                   band=CURRENT_BAND) -> None:
     """注入帯の内と外に、どんな説明文が来るかを書き出す（人が読んで帯の意味を確かめるため）。
 
-    無作為に選んだ n_ref 本の c* について、近さの段ごとに説明文を 2 本ずつ示す。
-    確かめる点：帯の上より上は「ほぼ同じ曲」、帯の中は「関連はあるが違う曲」、
-    帯の下より下は「別のジャンル・別の楽器編成」になっているか。
+    無作為に選んだ n_ref 本の c* について、近さの段ごとに説明文を 2 本ずつ示す。段は帯によらず固定で、
+    各段が帯の内か外かを添える（2026-12-05、下端を置かない帯 [-1, 0.7] でも段が意味を持つように変えた）。
+    確かめる点：上端より上が「ほぼ同じ曲」になっているか。
     """
     import torch
     import torch.nn.functional as F
@@ -275,16 +280,15 @@ def band_examples(cap_emb_path: Path, out_path: Path, n_ref: int = 5, seed: int 
     E = F.normalize(d["embeddings"].reshape(len(terms), -1).float(), dim=-1)
     rng = np.random.default_rng(seed)
     lo, hi = band
-    tiers = [(f"帯より上（{hi:.2f} 超）：近すぎる", hi, 1.01),
-             (f"帯の上端付近（{hi - 0.05:.2f}〜{hi:.2f}）", hi - 0.05, hi),
-             (f"帯の中ほど（{(lo + hi) / 2 - 0.03:.2f}〜{(lo + hi) / 2 + 0.03:.2f}）", (lo + hi) / 2 - 0.03, (lo + hi) / 2 + 0.03),
-             (f"帯の下端付近（{lo:.2f}〜{lo + 0.05:.2f}）", lo, lo + 0.05),
-             (f"帯より下（{lo - 0.10:.2f}〜{lo:.2f}）：遠すぎる", lo - 0.10, lo),
-             ("ずっと下（0.20 未満）", -1.0, 0.20)]
-    L = [f"# 注入帯 [{lo:.2f}, {hi:.2f}] の内と外の例", "",
+    edges = sorted({1.01, hi, 0.6, 0.4, 0.2, 0.0, -1.0} | ({lo} if lo > -1.0 else set()), reverse=True)
+    tiers = []
+    for b, a in zip(edges, edges[1:]):
+        inside = lo <= a and b <= hi + 1e-9
+        tiers.append((f"{max(a, -1.0):.2f} 超〜{min(b, 1.0):.2f}（{'帯の内' if inside else '帯の外'}）", a, b))
+    L = [f"# 注入帯 [{lo:g}, {hi:g}] の内と外の例", "",
          f"プール：{cap_emb_path}（{len(terms):,} 本）。c* を {n_ref} 本、seed {seed} で無作為に選んだ。",
          "作成：`python scripts/build_semantic_pool.py --source captions --band-examples --backend musicldm`", "",
-         "確かめる点：帯より上は「ほぼ同じ曲」、帯の中は「関連はあるが違う曲」、帯より下は「別のジャンル・別の楽器編成」になっているか。", ""]
+         "確かめる点：上端より上が「ほぼ同じ曲」になっているか。", ""]
     for r in rng.choice(len(terms), n_ref, replace=False):
         sims = (E @ E[r]).numpy()
         sims[r] = np.nan

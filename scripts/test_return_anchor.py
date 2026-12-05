@@ -106,7 +106,7 @@ def main() -> int:
     c0 = s2._conditioning_c_base.clone()
     gen = s2.population.current_generation
     # 代用のプール（50方向）には c* 自身も入っているので、注入がたまたま c* と同じ方向を
-    # 引くことがある（実験では注入帯 0.39〜0.63 が c* 自身＝cos 1.0 を除くので起きない）。
+    # 引くことがある（実験では注入帯の上端 0.7 が c* 自身＝cos 1.0 を除くので起きない）。
     # c* と別の音を持ち帰る
     inj = next(i for i, g in enumerate(gen) if genotype_provenance(g)["origin"] == "init_inject"
                and cos(g.embedding, c0) < 0.999)

@@ -52,7 +52,7 @@ def generate(n_starts: int, seed: int) -> dict:
         "two_axis", population_size=6, backend="musicldm", present_seconds=5.12,
         ddim_steps=50, guidance_scale=2.5, cond_crossover="extrapolate", extrap_alpha_range=(1.1, 1.5),
         anchor_floor=0.45, anchor_follow=0.6, selection_feedback=True, condition="P",
-        participant_id="MUTCHECK", output_dir=str(OUT / "sessions"), injection_band=(0.39, 0.63),
+        participant_id="MUTCHECK", output_dir=str(OUT / "sessions"), injection_band=(-1.0, 0.7),
         prompt_pool=load_pool_json(CAPTION_POOL), pool_embeddings_path=CAPTION_POOL)
     pop = ctrl.itf.iec_system.population
     rng = random.Random(seed)

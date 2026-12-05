@@ -133,12 +133,10 @@ def main():
                              "未指定なら人手構成の99語プールを使う")
     parser.add_argument("--injection_band", type=str, default=None,
                         help="変異・注入でプールから引く方向を、c* との cos 類似度が\n"
-                             "この帯に入るものに限る。**推奨: 0.50,0.80（両バックエンド共通）**\n"
-                             "MusicCaps プール1,407方向での実測（c*100個×3シード）:\n"
-                             "  audioldm 中央値 0.32 / 90%%tile 0.59 → 該当 17-20%%\n"
-                             "  musicldm 中央値 0.27 / 90%%tile 0.58 → 該当 14-16%%\n"
-                             "中央値は違うが上側の裾はほぼ同じなので帯は共通で使える。\n"
-                             "未指定ならプール全体から引く")
+                             "この帯 lo,hi に入るものに限る。未指定ならプール全体から引く。\n"
+                             "実験（説明文プール・MusicLDM）では -1,0.7：c* とほぼ同じ意味（cos 0.7 超）の\n"
+                             "説明文だけを除く（docs/caption_pool_procedure.md 付録 A.7、2026-12-05）。\n"
+                             "値が負で始まるときは --injection_band=-1,0.7 と = で書く")
     parser.add_argument("--output_dir", type=str, default="./output/iec_gradio",
                         help="セッション保存先のルート (ユーザスタディ時は ./output/iec_user_study 推奨)")
     parser.add_argument("--ui", type=str, default="auto", choices=["auto", "study", "demo"],

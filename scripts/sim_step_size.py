@@ -41,7 +41,7 @@ POOL = ROOT / "scripts/outputs/semantic_pool/semantic_pool_captions_embeddings_m
 TARGETS = {"元気": "cheerful, happy, upbeat, energetic and uplifting music",
            "しっとり": "calm, gentle, tender and emotional music",
            "癒やされる": "relaxing, soothing, peaceful and calming music"}
-BAND = (0.39, 0.63)
+BAND = (-1.0, 0.7)   # 注入・変異の帯（docs/caption_pool_procedure.md 付録 A.7、2026-12-05。それまでは (0.39, 0.63)）
 N = 6
 XT_CDIST = 0.17      # 診断：x_T の引き直しの音の違い 0.165 ≒ c の距離 0.15〜0.20
 
@@ -268,12 +268,18 @@ def main():
     ap.add_argument("--gamma", type=float, default=None, help="未指定なら診断の値に合わせて決める")
     ap.add_argument("--pool", type=Path, default=None,
                     help="説明文プールの埋め込み（.pt）。未指定なら実験で使うもの。作り直す前のプールと比べるときに渡す")
+    ap.add_argument("--band", default=None,
+                    help="注入・変異の帯「下端,上端」（c* との cos）。未指定なら BAND。帯を決め直すとき（2026-12-04）に候補ごとに回した。下端が負なら --band=-1,0.7 と = で書く")
     ap.add_argument("--set", default="step", help="step（1回目：1歩の大きさ）/ mutation / parity / parity_main / follow / diverse / 組み合わせはカンマ区切り")
     args = ap.parse_args()
     if args.pool is not None:
         global POOL
         POOL = args.pool.resolve()
+    if args.band is not None:
+        global BAND
+        BAND = tuple(float(x) for x in args.band.split(","))
     print(f"プール：{POOL}")
+    print(f"帯：{BAND[0]:g}〜{BAND[1]:g}")
 
     E, T = load()
     gamma = calibrate_gamma(E) if args.gamma is None else args.gamma

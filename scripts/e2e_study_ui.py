@@ -19,7 +19,7 @@ common = dict(model_name="musicldm", backend="musicldm", duration=None, output_d
 t0 = time.time()
 demo, c = create_study_interface(
     "two_axis", population_size=6, method_label="方法A", task_keyword="元気の出る曲",
-    injection_band=(0.39, 0.63), prompt_pool=load_pool_json(pj), pool_embeddings_path=pj,
+    injection_band=(-1.0, 0.7), prompt_pool=load_pool_json(pj), pool_embeddings_path=pj,
     anchor_follow=0.6, selection_feedback=True, condition="P", **common)
 print("build", round(time.time() - t0, 1), "s")
 for step, fn in [("left", lambda: c.generate_left()), ("start", lambda: c.start_right(2)),
