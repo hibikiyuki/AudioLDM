@@ -12,6 +12,11 @@ A 特性は中央値 −25.6・上位1% −17.3 で、−16 を超えるのは2�
 音量合わせの音（audioldm/volume_check.wav、scripts/make_volume_check.py）は A 特性 −16 ちょうどにそろえる。
 本番で、それより大きく聞こえる音は出ない。
 
+下限（2026-12-05、study_v12）：パイロット 1 人目で、極端に小さい音に参加者が戸惑った（提示音 192 本中 10 本が
+A 特性 −40 dB 未満、T の 1 回では 6 個中 4 個が −61〜−67 dB）。そこで、A 特性 −40 dB に満たない提示用の音を
+−40 dB まで上げる（fit_level）。これまでの提示音 936 本では、−40 未満は 3.3%（31 本）。上げるときは、
+ピークが −1 dBFS を超えない範囲にとどめ、上の 2 つの上限も超えない。下げる処理（上限）は前と同じ。
+
 numpy だけを使う（アンケートや scripts から、torch を読まずに使えるように）。
 """
 from __future__ import annotations
@@ -22,6 +27,8 @@ import numpy as np
 
 PRESENT_RMS_CAP_DBFS = -12.0
 PRESENT_A_CAP_DB = -16.0
+PRESENT_A_FLOOR_DB = -40.0     # 下限（2026-12-05）
+PRESENT_PEAK_MAX_DBFS = -1.0   # 下限まで上げるときに、ピークがこれを超えないようにする
 
 
 def rms_db(x: np.ndarray) -> float:
@@ -65,3 +72,38 @@ def cap_level(audio: np.ndarray, sr: int = 16000,
         return audio, 0.0
     out = np.asarray(audio) * (10.0 ** (gain / 20.0))
     return out.astype(np.asarray(audio).dtype, copy=False), float(gain)
+
+
+def peak_db(x: np.ndarray) -> float:
+    """ピーク（dBFS）。"""
+    m = float(np.max(np.abs(x))) if len(x) else 0.0
+    return 20.0 * np.log10(m) if m > 0 else -np.inf
+
+
+def fit_level(audio: np.ndarray, sr: int = 16000,
+              rms_cap_dbfs: Optional[float] = PRESENT_RMS_CAP_DBFS,
+              a_cap_db: Optional[float] = PRESENT_A_CAP_DB,
+              a_floor_db: Optional[float] = PRESENT_A_FLOOR_DB,
+              peak_max_dbfs: float = PRESENT_PEAK_MAX_DBFS) -> Tuple[np.ndarray, float]:
+    """提示用の音を、上限と下限の間に収める（2026-12-05）。
+
+    上限を超える音は cap_level と同じに下げる。A 特性が下限に満たない音は、下限まで上げる。
+    ただし上げる量は、ピークが peak_max_dbfs を超えない量、RMS・A 特性の上限を超えない量にとどめる。
+    無音（A 特性が求まらない音）はそのまま返す。戻り値は (音, かけた量 dB。下げたら負、上げたら正)。
+    """
+    out, gain = cap_level(audio, sr, rms_cap_dbfs, a_cap_db)
+    if gain < 0.0 or a_floor_db is None:
+        return out, gain
+    a = a_weight_db(audio, sr)
+    if not np.isfinite(a) or a >= a_floor_db:
+        return audio, 0.0
+    up = a_floor_db - a
+    up = min(up, peak_max_dbfs - peak_db(audio))
+    if rms_cap_dbfs is not None:
+        up = min(up, rms_cap_dbfs - rms_db(audio))
+    if a_cap_db is not None:
+        up = min(up, a_cap_db - a)
+    if not np.isfinite(up) or up <= 0.0:
+        return audio, 0.0
+    out = np.asarray(audio) * (10.0 ** (up / 20.0))
+    return out.astype(np.asarray(audio).dtype, copy=False), float(up)

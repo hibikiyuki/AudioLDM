@@ -5,9 +5,25 @@
   - サーバーが止まっている間は「次の画面を準備しています」を全面に出す（古い画面を押させない）
   - 別の画面が立ち上がったら（Gradio の app_id が変わったら）自分で読み込み直す
 参加者に「再読み込みしてください」と頼まなくてよくなる。
+
+あわせて、ページを日本語として扱わせる（2026-12-05、study_v12）。Gradio のページは英語扱いになっており、
+パイロット 1 人目でブラウザの「英語のページを翻訳しますか」が出て邪魔になった。<html> に lang="ja" と
+translate="no" を付け、Google 翻訳には notranslate を伝える。実験用の画面とアンケートの両方に入る。
 """
 
 FOLLOW_HEAD = """
+<meta name="google" content="notranslate">
+<script>
+(() => {
+  const set = () => {
+    const h = document.documentElement;
+    h.lang = "ja"; h.setAttribute("translate", "no"); h.classList.add("notranslate");
+  };
+  set();
+  document.addEventListener("DOMContentLoaded", set);
+  window.addEventListener("load", set);
+})();
+</script>
 <style>
 #stage-wait {
   position: fixed; inset: 0; z-index: 10000; display: none;

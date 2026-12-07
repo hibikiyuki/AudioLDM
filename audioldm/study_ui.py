@@ -68,7 +68,12 @@ from audioldm.stage_follow import FOLLOW_HEAD
 #   パイロットでは全試行で右を 1 回だけ進めて左に戻るか決めており、個体群で世代を進める部分が測れていなかった。
 #   P・N・T：見出しに「試行 k/6」と、3 つの方法が互いに独立していることの一文を出す
 #   （パイロットの参加者は、元気の 3 試行が終わるまで一続きの実験だと思っていた）
-UI_VERSION = "study_v11"
+# study_v12（2026-12-05、パイロット 1 人目の画面の直し）：P・N・T 共通。
+#   終え方：「★ 残す」を押すと、その音が「残した音」の一覧で選ばれた状態になる（残す → これに決める の 2 手で終えられる）。
+#   一覧の音は、参加者が押したときだけ鳴らす（★ で選ばれた状態になっても鳴らさない。試聴の欄は空にする）。
+#   提示用の音に下限（A 特性 −40 dB に満たない音を上げる。audioldm/present_level.py の fit_level）。
+#   ページを日本語扱いにする（ブラウザの翻訳の知らせを出さない。audioldm/stage_follow.py）
+UI_VERSION = "study_v12"
 TEXT_HINTS_PATH = Path(__file__).with_name("study_text_hints.json")
 
 # 右で続けて「次の候補を出す」を押す回数の下限（P・N 共通。2026-12-01 ゼミ(10)の指示）
@@ -129,8 +134,8 @@ MSG = {
     "text_first_done": "★ {label} を残しました。ここからは自由に探してください。",
     "time_up": "時間になりました。「残した音」の中から1つ選んで、「これに決める」を押してください。",
     "decide_too_early": "まだ決められません。あと{rest}ほど探してください（時間になると決められるようになります）。",
-    "star_added": "★ {label} を残しました。",
-    "star_dup": "{label} はもう残してあります。",
+    "star_added": "★ {label} を残しました。「残した音」で、この音が選ばれています。",
+    "star_dup": "{label} はもう残してあります。「残した音」で、この音が選ばれています。",
     "star_none": "残せる音がありません。",
     "decide_need": "「残した音」から1つ選んでから押してください。",
     "decided": "{label} に決めました。そのままお待ちください。",
@@ -402,10 +407,15 @@ class StudyController:
             pick = None
         if side == "right" and self.phase != "right":
             pick = None
+        self.last_star_choice = None
         if pick is None:
             return MSG["star_none"]
         label = self.history_label({**pick, "no": "", "reason": ""}).lstrip("# ").strip()
         added = self.itf.add_to_history(pick, "star")
+        # 残した音（新しく足したものも、前からあったものも）を、一覧で選ばれた状態にする（study_v12）
+        item = next((h for h in getattr(self.itf, "selection_history", []) or []
+                     if h.get("key") == pick.get("key")), None)
+        self.last_star_choice = self.history_label(item) if item else None
         if side == "text" and self.text_first_pick is None:
             self.text_first_pick = pick
             self.itf._log({"timestamp": datetime.now().isoformat(), "action": "text_first_pick",
@@ -783,6 +793,21 @@ def _status(text: str):
     return gr.update(value=text)
 
 
+def _star_outputs(ctrl: "StudyController", msg: str):
+    """「★ 残す」の後：状況欄・一覧（残した音を選んだ状態に）・試聴の欄（空にする。★ では鳴らさない）。"""
+    choice = getattr(ctrl, "last_star_choice", None)
+    if choice is None:
+        return _status(msg), gr.update(choices=ctrl.history_choices()), gr.update()
+    return _status(msg), gr.update(choices=ctrl.history_choices(), value=choice), gr.update(value=None)
+
+
+def _wire_history_preview(ctrl: "StudyController", history_radio, preview) -> None:
+    """一覧で押した音を試聴の欄で鳴らす。参加者が押したとき（input）だけで、★ で選ばれた状態に
+    なったとき（プログラムからの変更）は鳴らさない（study_v12）。"""
+    history_radio.input(lambda c: gr.update(value=ctrl.history_path(c)),
+                        inputs=[history_radio], outputs=[preview])
+
+
 def _time_up_banner(ctrl: "StudyController") -> None:
     """上限を過ぎたら、画面の下に帯で知らせる。5 秒ごとに確かめる（上限を決めていなければ何も置かない）。"""
     if ctrl.limit_seconds <= 0:
@@ -974,16 +999,14 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
         # ---------- 残す・決める ----------
         def star(side, i):
             def _fn():
-                msg = ctrl.star(side, i)
-                return _status(msg), gr.update(choices=ctrl.history_choices())
+                return _star_outputs(ctrl, ctrl.star(side, i))
             return _fn
 
         for i, s in enumerate(l_stars):
-            s.click(star("left", i), inputs=[], outputs=[status, history_radio])
+            s.click(star("left", i), inputs=[], outputs=[status, history_radio, preview])
         for i, s in enumerate(r_stars):
-            s.click(star("right", i), inputs=[], outputs=[status, history_radio])
-        history_radio.change(lambda c: gr.update(value=ctrl.history_path(c)),
-                             inputs=[history_radio], outputs=[preview])
+            s.click(star("right", i), inputs=[], outputs=[status, history_radio, preview])
+        _wire_history_preview(ctrl, history_radio, preview)
         _wire_decide(ctrl, decide_btn, history_radio, status, text_mode=False)
 
         # ---------- 再生の記録（再生を始めた枠に「聴いた」を付ける） ----------
@@ -1075,13 +1098,12 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
 
         def star(i):
             def _fn():
-                return _status(ctrl.star("text", i)), gr.update(choices=ctrl.history_choices())
+                return _star_outputs(ctrl, ctrl.star("text", i))
             return _fn
 
         for i, s in enumerate(stars):
-            s.click(star(i), inputs=[], outputs=[status, history_radio])
-        history_radio.change(lambda c: gr.update(value=ctrl.history_path(c)),
-                             inputs=[history_radio], outputs=[preview])
+            s.click(star(i), inputs=[], outputs=[status, history_radio, preview])
+        _wire_history_preview(ctrl, history_radio, preview)
         _wire_decide(ctrl, decide_btn, history_radio, status, text_mode=True)
 
         for i, a in enumerate(audios):

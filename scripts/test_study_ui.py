@@ -475,7 +475,8 @@ def main() -> int:
     import soundfile as sf
     from audioldm.exclusive_audio import EXCLUSIVE_AUDIO_JS
     from audioldm.iec_pipeline import AudioLDM_IEC
-    from audioldm.present_level import PRESENT_A_CAP_DB, PRESENT_RMS_CAP_DBFS, a_weight_db, cap_level, rms_db
+    from audioldm.present_level import (PRESENT_A_CAP_DB, PRESENT_A_FLOOR_DB, PRESENT_PEAK_MAX_DBFS,
+                                        PRESENT_RMS_CAP_DBFS, a_weight_db, cap_level, fit_level, peak_db, rms_db)
     check("止めた音の再生位置を頭に戻す", "currentTime = 0" in EXCLUSIVE_AUDIO_JS)
     check("実験画面は共通の再生 JS を使う", "currentTime = 0" in __import__("audioldm.study_ui", fromlist=["x"]).EXCLUSIVE_AUDIO_JS)
     t = np.arange(16000 * 10) / 16000
@@ -484,7 +485,9 @@ def main() -> int:
     check("A 特性：低い音は小さく数える", a_weight_db(tone(0.3, 100)) < rms_db(tone(0.3, 100)) - 15)
     low_loud = tone(0.6, 220)        # RMS −7.4 → RMS の上限で下がる
     bright = tone(0.3, 2000)         # RMS −13.5（RMS の上限の内）だが、A 特性 約 −12.3 → A 特性の上限で下がる
-    quiet = tone(0.05, 220)          # どちらの上限の内
+    quiet = tone(0.1, 220)           # どちらの上限の内で、下限（A 特性 −40）より大きい
+    faint = tone(0.01, 220)          # A 特性 約 −54：下限まで上げる
+    spiky = np.zeros_like(faint); spiky[::40000] = 0.5  # A 特性は約 −52 と小さいが、ピークは −6 dBFS：上げ幅はピークの限度で止まる
     y, g = cap_level(low_loud)
     check("RMS が上限を超える音は、RMS の上限まで下げる", abs(rms_db(y) - PRESENT_RMS_CAP_DBFS) < 0.01 and g < 0,
           f"{rms_db(y):.2f} dBFS, {g:.2f}")
@@ -494,25 +497,47 @@ def main() -> int:
           f"A {a_weight_db(y):.2f}, RMS {rms_db(y):.2f}")
     y2, g2 = cap_level(quiet)
     check("上限より小さい音は変えない（上げない）", g2 == 0.0 and np.array_equal(y2, quiet))
+    print("  下限（study_v12）")
+    y3, g3 = fit_level(quiet)
+    check("上限と下限の間の音は変えない", g3 == 0.0 and np.array_equal(y3, quiet))
+    y4, g4 = fit_level(faint)
+    check("下限より小さい音は、A 特性の下限まで上げる", abs(a_weight_db(y4) - PRESENT_A_FLOOR_DB) < 0.05 and g4 > 0,
+          f"A {a_weight_db(faint):.1f} → {a_weight_db(y4):.2f}, +{g4:.1f}")
+    y5, g5 = fit_level(spiky)
+    check("上げるときは、ピークが限度を超えない（下限に届かなくても止める）",
+          abs(peak_db(y5) - PRESENT_PEAK_MAX_DBFS) < 0.01 and 0 < g5 and a_weight_db(y5) < PRESENT_A_FLOOR_DB,
+          f"A {a_weight_db(spiky):.1f} → {a_weight_db(y5):.1f}, peak {peak_db(y5):.2f}, +{g5:.1f}")
+    y6, g6 = fit_level(low_loud)
+    check("上限は前と同じ（下げる）", abs(rms_db(y6) - PRESENT_RMS_CAP_DBFS) < 0.01 and g6 < 0)
+    y7, g7 = fit_level(np.zeros(16000, dtype=np.float32))
+    check("無音はそのまま", g7 == 0.0)
     tmp_a = tempfile.mkdtemp()
     stub = SimpleNamespace(population=SimpleNamespace(generation_number=0), present_seconds=5.12,
                            present_rms_cap_dbfs=PRESENT_RMS_CAP_DBFS, present_a_cap_db=PRESENT_A_CAP_DB,
-                           present_gain_db={}, presentation_source={})
+                           present_a_floor_db=PRESENT_A_FLOOR_DB, present_gain_db={}, presentation_source={})
     paths = AudioLDM_IEC.save_generation_audio(
-        stub, [(None, low_loud[None, :]), (None, bright[None, :]), (None, quiet[None, :])], tmp_a, "t")
-    p_low, p_bright, p_quiet = [sf.read(p)[0] for p in paths]
+        stub, [(None, low_loud[None, :]), (None, bright[None, :]), (None, quiet[None, :]), (None, faint[None, :])],
+        tmp_a, "t")
+    p_low, p_bright, p_quiet, p_faint = [sf.read(p)[0] for p in paths]
     full_low = sf.read(os.path.join(tmp_a, "t_gen000_ind00.wav"))[0]
     check("提示用：低く大きい音は RMS の上限まで", abs(rms_db(p_low) - PRESENT_RMS_CAP_DBFS) < 0.05, f"{rms_db(p_low):.2f}")
     check("提示用：明るく大きく聞こえる音は A 特性の上限まで", abs(a_weight_db(p_bright) - PRESENT_A_CAP_DB) < 0.05,
           f"{a_weight_db(p_bright):.2f}")
     check("提示用の小さい音はそのまま", abs(rms_db(p_quiet) - rms_db(quiet)) < 0.05)
     check("分析用の全長の音は下げない", abs(rms_db(full_low) - rms_db(low_loud)) < 0.05, f"{rms_db(full_low):.2f}")
-    check("下げた音を記録する", sorted(stub.present_gain_db) == sorted(paths[:2]))
+    check("提示用：小さすぎる音は下限まで上げる", abs(a_weight_db(p_faint) - PRESENT_A_FLOOR_DB) < 0.1,
+          f"{a_weight_db(p_faint):.2f}")
+    full_faint = sf.read(os.path.join(tmp_a, "t_gen000_ind03.wav"))[0]
+    check("分析用の全長の音は上げない", abs(rms_db(full_faint) - rms_db(faint)) < 0.05)
+    check("音量を変えた音を記録する（下げたら負、上げたら正）",
+          sorted(stub.present_gain_db) == sorted(paths[:2] + paths[3:])
+          and stub.present_gain_db[paths[0]] < 0 and stub.present_gain_db[paths[3]] > 0)
     # テスト用の画面は IECInterface.__init__ を通らないので、セッション情報を作る処理の中身で確かめる
     import inspect
     from audioldm.iec_gradio import IECInterface
     src_init = inspect.getsource(IECInterface.__init__)
-    check("上限をセッションに記録する", '"present_rms_cap_dbfs"' in src_init and '"present_a_cap_db"' in src_init)
+    check("上限と下限をセッションに記録する", '"present_rms_cap_dbfs"' in src_init and '"present_a_cap_db"' in src_init
+          and '"present_a_floor_db"' in src_init)
 
     print("\n[12] 右で続けて進める回数の下限（study_v11、P・N）と試行の番号（P・N・T）")
     from audioldm.study_ui import MIN_RIGHT_STEPS, TRIAL_NOTE  # noqa: E402
@@ -585,6 +610,48 @@ def main() -> int:
           not any(isinstance(b, gr.Markdown) and b.value == TRIAL_NOTE for b in demo0.blocks.values()))
     backs = [b for b in demo0.blocks.values() if isinstance(b, gr.Button) and b.value == "← 左に戻る"]
     check("「← 左に戻る」は最初は押せない", len(backs) == 1 and backs[0].interactive is False)
+
+    print("\n[13] 終え方：★ で残した音が、一覧で選ばれた状態になる（study_v12、P・N・T）")
+    from audioldm.study_ui import _star_outputs  # noqa: E402
+    check("版は study_v12", UI_VERSION == "study_v12")
+    for cond in ("P", "N", "T"):
+        _, c13, itf13 = make(tempfile.mkdtemp(), cond)
+        if cond == "T":
+            c13.generate_text("やさしいピアノ"); c13.star("text", 0)       # 最初の音
+            msg = c13.star("text", 3)
+        else:
+            c13.generate_left()
+            msg = c13.star("left", 2)
+        first = c13.last_star_choice
+        upd = _star_outputs(c13, msg)
+        check(f"{cond}: 残した音が一覧の先頭（新しい順）で、選ばれた状態になる",
+              first == c13.history_choices()[0] and upd[1].get("value") == first, f"{first} / {upd[1]}")
+        check(f"{cond}: ★ では試聴の欄を空にする（鳴らさない）", upd[2].get("value", "x") is None, str(upd[2]))
+        check(f"{cond}: 状況欄で、選ばれた状態になったことを知らせる",
+              msg.startswith("★ ") and msg.endswith("「残した音」で、この音が選ばれています。"), msg)
+        if cond == "T":
+            c13.star("text", 0)
+            again = c13.last_star_choice
+            check("T: もう残してある音に ★ を押すと、その音が選ばれた状態になる",
+                  again == c13.history_choices()[-1], str(again))
+        else:
+            c13.star("left", 2)
+            check(f"{cond}: もう残してある音に ★ を押すと、その音が選ばれた状態になる",
+                  c13.last_star_choice == first)
+        if cond != "T":
+            miss = c13.star("right", 0)          # まだ右に入っていない
+            check(f"{cond}: 残せなかったときは、選ばれた状態を変えない",
+                  c13.last_star_choice is None and _star_outputs(c13, miss)[1].get("value", "unset") == "unset")
+    for cond in ("P", "T"):
+        itf = make_interface(tempfile.mkdtemp())
+        itf.iec_system = StubSystem()
+        itf.session_meta = {"condition": cond, "participant_id": "TEST", "population_size": 6}
+        demo, _ = create_study_interface("text_baseline" if cond == "T" else "two_axis", population_size=6,
+                                         method_label="方法1", task_keyword="元気", interface=itf)
+        radio = next(b for b in demo.blocks.values() if isinstance(b, gr.Radio))
+        trig = [t for d in demo.config["dependencies"] for t in d["targets"] if t[0] == radio._id]
+        check(f"{cond}: 一覧の試聴は、参加者が押したとき（input）だけ。プログラムからの変更（change）では鳴らさない",
+              ("input" in [t[1] for t in trig]) and ("change" not in [t[1] for t in trig]), str(trig))
 
     print("\n" + "=" * 56)
     print("✅ 全て成功" if ok else "❌ 失敗あり")

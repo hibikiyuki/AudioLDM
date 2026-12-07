@@ -665,7 +665,17 @@ def main() -> int:
     def banner(text: str) -> None:
         print("=" * 64 + f"\n{text}\n" + "=" * 64)
 
+    def remind_recording(when: str) -> None:
+        """録画を始めたかを実験者に確かめさせる（2026-12-05。パイロット 1 人目で録画を忘れそうになり、
+        しかも 4 分 53 秒で切れていた）。止めて待つことはしない（Commands の方針どおり）。"""
+        print("\n" + "!" * 64)
+        print(f"● 画面録画が動いているか確かめてください（{when}）")
+        print("  パイロット 1 人目は、試行1の終わりで画面が切り替わったところで録画が止まっていた。")
+        print("  OBS で、タブやウィンドウ単位ではなく、画面全体を録画する（台本 §1）")
+        print("!" * 64 + "\n", flush=True)
+
     try:
+        remind_recording("始める前")
         if survey and full:
             step("pre", lambda: run_survey("pre", "事前アンケート", args, env, pdir, cmds))
 
@@ -684,6 +694,8 @@ def main() -> int:
 
         for idx, (k, b, kw, label, cond) in enumerate(plan):
             def trial(k=k, b=b, kw=kw, label=label, cond=cond, idx=idx):
+                if idx == 0:
+                    remind_recording("試行1の前")
                 banner(f"試行{k}：{label}（{cond}：{COND_NAME[cond]}）　お題「{kw}」　[{idx + 1}/{len(plan)}]")
                 r = run_trial(cond, kw, label, args, env, pdir / f"server_trial{k}_{cond}.log", args.minutes,
                               args.participant_id, cmds, min_minutes=args.min_minutes,

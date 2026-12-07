@@ -133,7 +133,7 @@ ok(ans == {"B_rank": {"X": "2位", "Y": "1位", "Z": "3位"}} and not miss,
    "保存の形は v2 と同じ {項目: n位}（1位に Y → Y が 1位）")
 ok(secr.collect(["Y", "Y", "Z"])[1], "同じものを2つの順位に選ぶと通さない")
 ok(secr.collect(["Y", None, "Z"])[1], "未入力の順位があると通さない")
-ok(ss.SURVEY_VERSION == "survey_v3", "版を上げた")
+ok(ss.SURVEY_VERSION == "survey_v4", "版を上げた")
 ok("currentTime = 0" in ss.EXCLUSIVE_AUDIO_JS, "アンケートでも1つずつ鳴らし、止めた音は頭から")
 import numpy as np  # noqa: E402
 import soundfile as _sf  # noqa: E402

@@ -128,6 +128,8 @@ class IECInterface:
             # audioldm/present_level.py）。どの音をどれだけ下げたかは、*_present.wav と全長の *.wav の先頭を比べれば分かる
             "present_rms_cap_dbfs": getattr(self.iec_system, "present_rms_cap_dbfs", None),
             "present_a_cap_db": getattr(self.iec_system, "present_a_cap_db", None),
+            # 下限（A 特性 dB。これより小さい提示用の音は上げた。2026-12-05〜、study_v12）
+            "present_a_floor_db": getattr(self.iec_system, "present_a_floor_db", None),
             "n_candidate_gen_per_text": getattr(
                 self.iec_system, "n_candidate_gen_per_text", None),
             "device": getattr(self.iec_system, "device", None),

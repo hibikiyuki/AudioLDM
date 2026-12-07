@@ -29,10 +29,11 @@ from audioldm.iec import (
 from audioldm.prompt_pool import PROMPT_POOL, sample_prompts
 
 
-# 提示する音の大きさの上限（RMS −12 dBFS・A 特性 −16 dB。2026-11-27、study_v10）。中身は audioldm/present_level.py。
+# 提示する音の大きさの上限（RMS −12 dBFS・A 特性 −16 dB。2026-11-27、study_v10）と下限（A 特性 −40 dB。2026-12-05、study_v12）。
+# 中身は audioldm/present_level.py。
 # 提示用の音（*_present.wav）だけを下げる。分析に使う全長の音は変えない。3方法・アンケートの音は、どれも
 # save_generation_audio の提示用の切り出しを通る
-from audioldm.present_level import PRESENT_A_CAP_DB, PRESENT_RMS_CAP_DBFS, cap_level  # noqa: E402
+from audioldm.present_level import PRESENT_A_CAP_DB, PRESENT_A_FLOOR_DB, PRESENT_RMS_CAP_DBFS, fit_level  # noqa: E402
 
 
 class AudioLDM_IEC:
@@ -78,9 +79,10 @@ class AudioLDM_IEC:
         # 提示用に切り出したファイル → 元の全長ファイル の対応。
         # アウトペインティング等で実音声が必要な場所はここで引き戻す。
         self.presentation_source: Dict[str, str] = {}
-        # 提示用の音の大きさの上限（audioldm/present_level.py）と、下げた音の記録（提示用ファイル → 下げた dB）
+        # 提示用の音の大きさの上限・下限（audioldm/present_level.py）と、音量を変えた音の記録（提示用ファイル → かけた dB。下げたら負、上げたら正）
         self.present_rms_cap_dbfs: Optional[float] = PRESENT_RMS_CAP_DBFS
         self.present_a_cap_db: Optional[float] = PRESENT_A_CAP_DB
+        self.present_a_floor_db: Optional[float] = PRESENT_A_FLOOR_DB
         self.present_gain_db: Dict[str, float] = {}
         self.guidance_scale = guidance_scale
         self.ddim_steps = ddim_steps
@@ -2729,10 +2731,11 @@ class AudioLDM_IEC:
                 present_path = os.path.join(
                     output_dir,
                     f"{prefix}_gen{gen_num:03d}_ind{i:02d}_present.wav")
-                # 大きすぎる音は上限まで下げる（提示用だけ。全長の分析用はそのまま）
-                cut, gain_db = cap_level(np.asarray(cut), 16000, getattr(self, "present_rms_cap_dbfs", None),
-                                         getattr(self, "present_a_cap_db", None))
-                if gain_db < 0:
+                # 大きすぎる音は上限まで下げ、小さすぎる音は下限まで上げる（提示用だけ。全長の分析用はそのまま）
+                cut, gain_db = fit_level(np.asarray(cut), 16000, getattr(self, "present_rms_cap_dbfs", None),
+                                         getattr(self, "present_a_cap_db", None),
+                                         getattr(self, "present_a_floor_db", None))
+                if gain_db != 0:
                     self.present_gain_db[present_path] = gain_db
                 sf.write(present_path, cut, samplerate=16000)
                 self.presentation_source[present_path] = filepath
