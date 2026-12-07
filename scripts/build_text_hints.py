@@ -56,6 +56,8 @@ OUT_PATH = ROOT / "audioldm" / "study_text_hints.json"
 TOP_K = 12
 AUDIT_MIN = 15
 TASK_WORDS = ("元気", "しっとり", "癒やし", "癒し")
+# 書き方の例。study_v13（2026-12-07）から画面には出さない（書き方は自由という一文に替えた。audioldm/study_ui.py の
+# HINTS_FREE_NOTE）。一覧の形を変えないよう、書き出しには残す
 TEMPLATE = "（ジャンル）の曲。（楽器）が鳴っている。テンポは（速さ）。（雰囲気）な感じ。"
 
 # 分類 → [(日本語, 英語の表示, [数えるタグ])]。日本語は入力欄に入る語（翻訳を通る）

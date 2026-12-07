@@ -73,7 +73,12 @@ from audioldm.stage_follow import FOLLOW_HEAD
 #   一覧の音は、参加者が押したときだけ鳴らす（★ で選ばれた状態になっても鳴らさない。試聴の欄は空にする）。
 #   提示用の音に下限（A 特性 −40 dB に満たない音を上げる。audioldm/present_level.py の fit_level）。
 #   ページを日本語扱いにする（ブラウザの翻訳の知らせを出さない。audioldm/stage_follow.py）
-UI_VERSION = "study_v12"
+# study_v13（2026-12-07）：T だけ。ヒントの上の「書き方の例：（ジャンル）の曲。（楽器）が鳴っている。…」を、
+#   書き方は自由という一文（HINTS_FREE_NOTE）に替える。ヒントを押すと語が「、」でつながるので、例の文の形と画面自身が
+#   食い違い、ヒントだけで書く人が「例を守れていない」と感じうる。PILOT01 の T の入力 9 本はすべて語の並びだった。
+#   形（語の並びか文か）で c は 1 語を替えるのと同じくらい動く（cos 平均 0.54）が、どちらがよいかは分からないので、
+#   形を勧めない。書く観点は分類の見出し（ジャンル・楽器・テンポ・雰囲気・音の感じ）で足りる
+UI_VERSION = "study_v13"
 TEXT_HINTS_PATH = Path(__file__).with_name("study_text_hints.json")
 
 # 右で続けて「次の候補を出す」を押す回数の下限（P・N 共通。2026-12-01 ゼミ(10)の指示）
@@ -160,6 +165,7 @@ def cell_no_text(i: int, heard: bool = False) -> str:
 
 # ---- T の「言葉のヒント」（study_v9） ----
 HINTS_TITLE = "言葉のヒント（押すと入力欄に入ります）"
+HINTS_FREE_NOTE = "書き方は自由です。ヒントを使わなくても、語を並べるだけでも、文で書いてもかまいません。"   # study_v13
 HINT_SEPARATORS = ("、", "。", ",", ".", " ", "　", "\n")
 
 
@@ -1056,7 +1062,7 @@ def build_text_blocks(ctrl: StudyController, population_size: int,
                     hint_btns = []
                     with gr.Column(scale=6, min_width=300, elem_classes=["hints-col"]):
                         gr.Markdown(HINTS_TITLE, elem_classes=["hints-title"])
-                        gr.Markdown(f"書き方の例：{hints['template']}", elem_classes=["hints-template"])
+                        gr.Markdown(HINTS_FREE_NOTE, elem_classes=["hints-template"])
                         for cat in hints["categories"]:
                             gr.Markdown(cat["label"], elem_classes=["hint-cat"])
                             with gr.Row(elem_classes=["hint-row"]):

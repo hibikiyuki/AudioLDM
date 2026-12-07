@@ -85,6 +85,15 @@ pre = {it["id"]: it for it in items["pre"]["items"]}
 ok("prompt_ai" in pre, "文章で AI に指示する経験を聞く（T の得手不得手の説明に使う）")
 ok("今も続けている" in pre["instrument"]["options"], "楽器・歌は、今も続けているかを分ける")
 ok(len(pre["listen_freq"]["options"]) == 4, "聴く頻度は、毎日聴く人を時間で分ける")
+rec = items["pre"]["items"][-1]
+ok(rec["id"] == "recording_checked" and rec["options"] == ["確かめた"] and rec.get("required", True),
+   "事前アンケートの最後は録画の確認（必須、選択肢は「確かめた」だけ。survey_v5）")
+import gradio as gr  # noqa: E402
+with gr.Blocks():
+    _sec_rec = ss.Section({"items": [rec]})
+    _sec_rec.build()
+ok(_sec_rec.collect([None])[1] == ["recording_checked"], "録画の確認を選ばないと保存できない")
+ok(_sec_rec.collect(["確かめた"])[0] == {"recording_checked": "確かめた"}, "選べば保存に入る")
 
 print("[4] 数字の質問")
 import gradio as gr  # noqa: E402
@@ -133,7 +142,10 @@ ok(ans == {"B_rank": {"X": "2位", "Y": "1位", "Z": "3位"}} and not miss,
    "保存の形は v2 と同じ {項目: n位}（1位に Y → Y が 1位）")
 ok(secr.collect(["Y", "Y", "Z"])[1], "同じものを2つの順位に選ぶと通さない")
 ok(secr.collect(["Y", None, "Z"])[1], "未入力の順位があると通さない")
-ok(ss.SURVEY_VERSION == "survey_v4", "版を上げた")
+ok(ss.SURVEY_VERSION == "survey_v5", "版を上げた")
+ok("録画" in items["pre"].get("recording_note", "")
+   and not any(items[k].get("recording_note") for k in items if k != "pre"),
+   "録画の確認の枠は事前アンケートだけに出す（survey_v5）")
 ok("currentTime = 0" in ss.EXCLUSIVE_AUDIO_JS, "アンケートでも1つずつ鳴らし、止めた音は頭から")
 import numpy as np  # noqa: E402
 import soundfile as _sf  # noqa: E402
@@ -159,6 +171,11 @@ with tempfile.TemporaryDirectory() as td:
     ok(any(a.visible is not False for a in acc(demo_all)), "段階を切り替える画面（実験者用）では出す")
     staff = [b for b in demo_one.blocks.values() if isinstance(b, gr.Markdown) and b.value and "順番" in b.value]
     ok(not staff, "参加者用の画面には、順番などの中身も送らない")
+    md = lambda d: [b.value for b in d.blocks.values() if isinstance(b, gr.Markdown) and b.value]  # noqa: E731
+    ok(md(demo_one)[0].startswith("● ") and "録画" in md(demo_one)[0],
+       "事前アンケートの画面では、録画の確認がいちばん上に出る（survey_v5）")
+    demo_t1 = ss.build(pid, ss.Plan("PNT", KW), items, only="trial1")
+    ok(not any("録画" in v for v in md(demo_t1)), "試行の後のアンケートには録画の確認を出さない")
 
 print()
 print("✅ 全て成功" if not fails else f"❌ {fails} 件失敗")

@@ -420,7 +420,7 @@ def main() -> int:
     check("新しい文に専門用語がない", not hits, str(hits))
 
     print("\n[10] T の言葉のヒント（study_v9、T だけ）")
-    from audioldm.study_ui import HINTS_TITLE, hint_label, insert_hint, load_text_hints  # noqa: E402
+    from audioldm.study_ui import HINTS_FREE_NOTE, HINTS_TITLE, hint_label, insert_hint, load_text_hints  # noqa: E402
     hints = load_text_hints()
     cats = {c["id"]: c for c in hints["categories"]}
     check("5つの分類（ジャンル・楽器・テンポ・雰囲気・音の感じ）",
@@ -439,8 +439,6 @@ def main() -> int:
     check("各語に日本語・英語・数がある", all(it["ja"] and it["en"] and it["count"] > 0 for it in allitems))
     check("訳語にお題の語を使わない",
           not any(w in it["ja"] for it in allitems for w in ("元気", "しっとり", "癒やし", "癒し")))
-    check("書き方の例は空欄の型だけ（具体的な語を入れない）",
-          all(f"（{w}）" in hints["template"] for w in ("ジャンル", "楽器", "雰囲気")))
     check("押すと日本語が入る（空欄）", insert_hint("", "ジャズ") == "ジャズ")
     check("押すと「、」でつなぐ", insert_hint("ジャズ", "ピアノ") == "ジャズ、ピアノ")
     check("区切りの後ならそのまま足す", insert_hint("夜に聴く。", "シンプル") == "夜に聴く。シンプル")
@@ -455,6 +453,10 @@ def main() -> int:
     cols = [b for b in blocks if "hints-col" in (getattr(b, "elem_classes", None) or [])]
     check("ヒントは最初から見えている（たたまない）", len(cols) == 1 and cols[0].visible is not False)
     check("ヒントの見出し", any(isinstance(b, gr.Markdown) and b.value == HINTS_TITLE for b in blocks))
+    md_vals = [b.value for b in blocks if isinstance(b, gr.Markdown) and b.value]
+    check("書き方は自由と出す（study_v13）", HINTS_FREE_NOTE in md_vals)
+    check("文の形の書き方の例は出さない（study_v13）",
+          not any("書き方の例" in v or hints["template"] in v for v in md_vals))
     check("どの一覧を出したかを記録する", itf.session_meta.get("text_hints") == hints["version"])
     c.log_hint("mood", cats["mood"]["items"][0], "ジャズ", "ジャズ、" + cats["mood"]["items"][0]["ja"])
     hl = [e for e in itf.interaction_log if e.get("action") == "hint_click"]
@@ -613,7 +615,7 @@ def main() -> int:
 
     print("\n[13] 終え方：★ で残した音が、一覧で選ばれた状態になる（study_v12、P・N・T）")
     from audioldm.study_ui import _star_outputs  # noqa: E402
-    check("版は study_v12", UI_VERSION == "study_v12")
+    check("版は study_v13", UI_VERSION == "study_v13")
     for cond in ("P", "N", "T"):
         _, c13, itf13 = make(tempfile.mkdtemp(), cond)
         if cond == "T":

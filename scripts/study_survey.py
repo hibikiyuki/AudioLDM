@@ -77,7 +77,9 @@ LIKERT_MID = "どちらでもない"
 # 2026-12-05（survey_v4）：楽器・作曲の経験に「学校の授業だけ」を分けた。ページを日本語扱いにした（翻訳の知らせを出さない）。
 # 2026-11-27（survey_v3）：順位は「1位はどれ？」と順位ごとの行で選ぶ（3×3）。保存の形は v2 と同じ {項目: "n位"}／
 # 音は1つずつ鳴らし（別の音を鳴らすと前の音は止まる）、止めた音は次に鳴らすとき頭から
-SURVEY_VERSION = "survey_v4"
+# 2026-12-07（survey_v5）：録画の確認。事前アンケートの一番上に目立つ枠（recording_note）、最後に必須の質問
+# recording_checked（選択肢は「確かめた」だけ。選ばないと保存できない）。ほかの質問と保存の形は v4 と同じ
+SURVEY_VERSION = "survey_v5"
 
 
 def likert_choices(low: str, high: str) -> list[tuple[str, str]]:
@@ -111,6 +113,9 @@ CSS = """
 .gradio-container { max-width: 1060px !important; margin: 0 auto !important;
     font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", "Meiryo", sans-serif !important; }
 footer { display: none !important; }
+.recording-note { border: 2px solid #b91c1c !important; background: #fef2f2 !important;
+    border-radius: 8px; padding: 10px 14px !important; }
+.recording-note p { color: #b91c1c !important; font-size: 17px; font-weight: 700; margin: 0 !important; }
 /* 1〜7：7つを同じ幅で横に並べ、1・4・7 の下に言葉を出す */
 .likert .wrap { gap: 6px !important; display: flex !important; flex-wrap: nowrap !important; }
 .likert label { flex: 1 1 0 !important; min-width: 0 !important; justify-content: center !important;
@@ -391,6 +396,9 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
             if stage not in stages:
                 continue
             with gr.Column(visible=stage == stages[0]) as cols[stage]:
+                if items[key].get("recording_note"):
+                    # 録画の確認（survey_v5）。事前アンケートだけに、目立つ枠で出す。最後の必須の質問 recording_checked と対
+                    gr.Markdown(f"● {items[key]['recording_note']}", elem_classes=["recording-note"])
                 if key == "pre" and items[key].get("volume_check") and VOLUME_CHECK_WAV.exists():
                     # 音量合わせ（survey_v3）：本番でいちばん大きく聞こえうる音（scripts/make_volume_check.py）
                     gr.Markdown(f"## {items[key]['title']}\n{items[key]['volume_check']}")
