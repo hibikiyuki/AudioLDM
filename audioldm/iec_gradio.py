@@ -1152,7 +1152,9 @@ class IECInterface:
     # ------------------------------------------------------------------
     # 左右で選んだ音（第2段階で親に選んだ個体・ガチャで選んだ出発点・ガチャへ
     # 持ち帰った個体）は自動で履歴に入る。選ぶこと自体が「気に入った」という意思表示
-    # なので、別途控える操作を求めない。選ばなかったが残したい音は「★ 残す」で足す。
+    # なので、別途控える操作を求めない。選ばなかったが残したい音は「★ 残す」で足す（デモ画面）。
+    # 実験画面（study_ui、study_v14）は「選ぶ」を押した時点で足し、取り消すと remove_from_history で外す。
+    # P・N の「★ 残す」は置かない（T だけ。T の ★ も取り消すと外す）。
     # 最後に履歴の中から1つを最終音声として確定する。
     # 履歴は純粋な記録で、生成には関与しない（CACIE の Re-inject に当たる操作は持たない）。
 
@@ -1178,7 +1180,11 @@ class IECInterface:
         history = self.__dict__.setdefault("selection_history", [])
         if any(h.get("key") == pick.get("key") for h in history):
             return False
-        item = {**pick, "no": len(history) + 1, "reason": reason}
+        # 番号は通し番号（2026-12-08、study_v14）。取り消し（remove_from_history）で件数が減っても、
+        # 番号が前の音と重ならないようにする（ログの history_no と一覧の「#番号」で音を引くため）
+        no = self.__dict__.get("_history_seq", len(history)) + 1
+        self._history_seq = no
+        item = {**pick, "no": no, "reason": reason}
         history.append(item)
         self._log({
             "timestamp": datetime.now().isoformat(),
@@ -1192,6 +1198,30 @@ class IECInterface:
             "history_size": len(history),
         })
         return True
+
+    def remove_from_history(self, key: Optional[str], cause: str) -> Optional[Dict]:
+        """履歴から1件外す（実験画面で、選んだ音・★ を付けた音の取り消し。2026-12-08、study_v14）。
+
+        cause: "unpick"（右の選択の取り消し）/ "repick"（左で別の音を選び直した）/ "unstar"（T の ★ の取り消し）。
+        外したことをログに残す（集計は history_add から history_remove を引く）。外したら、その1件を返す。
+        """
+        history = self.__dict__.get("selection_history", [])
+        item = next((h for h in history if h.get("key") == key), None) if key else None
+        if item is None:
+            return None
+        history.remove(item)
+        self._log({
+            "timestamp": datetime.now().isoformat(),
+            "action": "history_remove",
+            "cause": cause,
+            "reason": item.get("reason"),
+            "history_no": item.get("no"),
+            "source": item.get("source"),
+            "label": item.get("label"),
+            "audio_path": item.get("path"),
+            "history_size": len(history),
+        })
+        return item
 
     def _history_choice(self, item: Dict) -> str:
         text = f"#{item['no']} {item.get('label', '')}（{self.HISTORY_REASONS.get(item['reason'], '')}）"

@@ -92,7 +92,7 @@ COLUMNS = [
     "anchor_replaced", "n_return_replaced",
     "search_min", "discover_min", "confirm_min", "wait_min",
     "n_presented", "n_presented_to_discover", "n_batches", "n_evolve", "n_gacha", "n_return",
-    "n_variation", "n_rollback", "n_text_rounds", "n_history", "n_star",
+    "n_variation", "n_rollback", "n_text_rounds", "n_history", "n_history_removed", "n_star",
     "selection_sec_median", "anchor_cos_min",
     "n_init_before_right", "n_restart", "n_restart_cancel", "final_lineage_init",
     "final_from_first_line",
@@ -160,20 +160,26 @@ def final_key(f: dict) -> tuple | None:
 
 
 def first_pick(log: list[dict]) -> tuple[str | None, str]:
-    """最初に選んだ音（提示用）。P・N は最初に選んだ出発点、T は最初の生成の6個から ★ を付けた音。
+    """最初に選んだ音（提示用）。P・N は最初に選んだ出発点、T は text_first_pick の音。
 
     T は 2026-11-21（study_v3）から text_first_pick を残す。それより前の T は返さない。
+    T の text_first_pick は、study_v3〜v13 は参加者が最初の生成の6個から ★ を付けた音、
+    study_v14（2026-12-08）からは最初の生成の6個から無作為に選んだ音（how="random"）。
 
     右へ進む前に「候補を出す」を何度か押していれば、選んだのは 2 回目以降の候補になる。
     そのため候補の回数（gacha_round）では絞らず、最初の選択を使う（2026-11-17 修正）。
+    study_v14 から、左の音は「この音にする」を押した時点で履歴に入り、選び直すと外れる（history_remove）。
+    外れた音は飛ばす。
     """
     for e in log:
         if e.get("action") == "text_first_pick":
             return e.get("audio_path"), e.get("label", "")
     for i, e in enumerate(log):
         if e.get("action") == "seed_selection_choice":
+            removed = {h.get("history_no") for h in log[:i] if h.get("action") == "history_remove"}
             for h in reversed(log[:i]):
-                if h.get("action") == "history_add" and h.get("source") == "gacha":
+                if (h.get("action") == "history_add" and h.get("source") == "gacha"
+                        and h.get("history_no") not in removed):
                     return h.get("audio_path"), h.get("label", "")
             return None, f"ガチャ1回目 候補{e.get('winner_index')}"
     return None, ""
@@ -381,7 +387,9 @@ def summarize_session(sdir: Path) -> dict:
         "n_variation": acts.get("variation_gacha", 0),
         "n_rollback": acts.get("rollback", 0),
         "n_text_rounds": acts.get("text_baseline_generate", 0),
-        "n_history": acts.get("history_add", 0),
+        # 残した音の件数（入れた数 − 取り消しで外した数。外すのは study_v14 から）
+        "n_history": acts.get("history_add", 0) - acts.get("history_remove", 0),
+        "n_history_removed": acts.get("history_remove", 0),
         "n_star": sum(1 for e in log if e.get("action") == "history_add" and e.get("reason") == "star"),
         "selection_sec_median": round(statistics.median(sel), 1) if sel else None,
         "anchor_cos_min": round(min(anchor), 3) if anchor else None,

@@ -109,7 +109,7 @@ ok(sec.collect([""])[1] == ["age"], "空の文字は未回答")
 ok(isinstance(sec.comps[0][1][0], gr.Textbox) and sec.comps[0][1][0].value == "",
    "年齢の欄は最初から空（gr.Number は空でも 0 を出すので使わない）")
 
-print("[5] 1〜7 の選択肢・向き・食い違いの確認（survey_v2）")
+print("[5] 1〜7 の選択肢・向き（survey_v2）。二択と順位は削った（survey_v7）")
 ch = ss.likert_choices("まったく近くない", "とても近い")
 ok([v for _, v in ch] == [str(i) for i in range(1, 8)], "値は 1〜7 のまま（集計は変わらない）")
 ok("まったく近くない" in ch[0][0] and ss.LIKERT_MID in ch[3][0] and "とても近い" in ch[6][0],
@@ -119,30 +119,37 @@ ok("Q5" not in q and "Q5_ease" in q and "楽" in q["Q5_ease"]["high"],
    "負担の質問は「楽だったか」に向きをそろえ、旧 Q5 と id を分ける")
 ok(all(it["type"] != "likert" or "負担" not in it["high"] for sec in items.values() for it in sec["items"]),
    "7 が悪い側になる質問がない")
-ok(ss.rank_score_conflicts({"X": 1, "Y": 2, "Z": 3}, {"X": 3, "Y": 5, "Z": 2}) == [("X", "Y")],
-   "順位は上なのに評価が低い組を見つける")
-ok(not ss.rank_score_conflicts({"X": 1, "Y": 2, "Z": 3}, {"X": 5, "Y": 5, "Z": 2}),
-   "評価が同じなら食い違いとしない")
+ok([it["id"] for it in items["ab"]["items"]] == ["R2", "R3"]
+   and all(it["type"] == "likert" for it in items["ab"]["items"]),
+   "最初の音と最終音の聴き比べは 7 件法の R2・R3 だけ（二択の R1 は削った）")
+ok([it["id"] for it in items["block"]["items"]] == ["B_X", "B_Y", "B_Z"],
+   "3 つの音の聴き比べは 7 件法の B_X・B_Y・B_Z だけ（順位の B_rank は削った）")
+ok(not hasattr(ss, "rank_score_conflicts") and not hasattr(ss, "CONFLICT_AB_MSG"),
+   "食い違いの確認の文はなくなった")
 with gr.Blocks():
     sec5 = ss.Section({"items": [q["Q1"]]})
     sec5.build()
 ok(sec5.collect(["6"])[0] == {"Q1": 6}, "選んだ値は数字で保存される")
 
-print("[5b] 順位は順位ごとの行で選ぶ（survey_v3、3×3）")
-brank = {it["id"]: it for it in items["block"]["items"]}["B_rank"]
+print("[5b] 順位は順位ごとの行で選ぶ（survey_v3、3×3）。方法の番号に種類を添える（survey_v7）")
+s1 = {it["id"]: it for it in items["overall"]["items"]}["S1"]
+ok(ss.method_labels("NTP") == {"方法1": "方法1（選ぶ方法）", "方法2": "方法2（文字で書く方法）",
+                               "方法3": "方法3（選ぶ方法）"},
+   "P と N はどちらも「選ぶ方法」、T は「文字で書く方法」")
 with gr.Blocks():
-    secr = ss.Section({"items": [brank]})
+    secr = ss.Section({"items": [s1]}, ss.method_labels("NTP"))
     secr.build()
 radios = secr.comps[0][1]
-ok([r.label for r in radios] == ["1位", "2位", "3位"] and all(r.choices == [("X", "X"), ("Y", "Y"), ("Z", "Z")]
-                                                            for r in radios),
-   "行が 1位・2位・3位、各行で X・Y・Z から選ぶ")
-ans, miss = secr.collect(["Y", "X", "Z"])
-ok(ans == {"B_rank": {"X": "2位", "Y": "1位", "Z": "3位"}} and not miss,
-   "保存の形は v2 と同じ {項目: n位}（1位に Y → Y が 1位）")
-ok(secr.collect(["Y", "Y", "Z"])[1], "同じものを2つの順位に選ぶと通さない")
-ok(secr.collect(["Y", None, "Z"])[1], "未入力の順位があると通さない")
-ok(ss.SURVEY_VERSION == "survey_v5", "版を上げた")
+ok([r.label for r in radios] == ["1位", "2位", "3位"]
+   and all(r.choices == [("方法1（選ぶ方法）", "方法1"), ("方法2（文字で書く方法）", "方法2"),
+                         ("方法3（選ぶ方法）", "方法3")] for r in radios),
+   "行が 1位・2位・3位、各行で方法を選ぶ。見出しに種類を添え、値は番号のまま")
+ans, miss = secr.collect(["方法2", "方法1", "方法3"])
+ok(ans == {"S1": {"方法1": "2位", "方法2": "1位", "方法3": "3位"}} and not miss,
+   "保存の形は v2 と同じ {項目: n位}（1位に方法2 → 方法2 が 1位）")
+ok(secr.collect(["方法2", "方法2", "方法3"])[1], "同じものを2つの順位に選ぶと通さない")
+ok(secr.collect(["方法2", None, "方法3"])[1], "未入力の順位があると通さない")
+ok(ss.SURVEY_VERSION == "survey_v7", "版を上げた")
 ok("録画" in items["pre"].get("recording_note", "")
    and not any(items[k].get("recording_note") for k in items if k != "pre"),
    "録画の確認の枠は事前アンケートだけに出す（survey_v5）")
@@ -176,6 +183,33 @@ with tempfile.TemporaryDirectory() as td:
        "事前アンケートの画面では、録画の確認がいちばん上に出る（survey_v5）")
     demo_t1 = ss.build(pid, ss.Plan("PNT", KW), items, only="trial1")
     ok(not any("録画" in v for v in md(demo_t1)), "試行の後のアンケートには録画の確認を出さない")
+
+print("[7] 全体のアンケートに各方法の最終音を並べる（survey_v6）")
+with tempfile.TemporaryDirectory() as td:
+    pid = Path(td) / "DEMO"
+    pid.mkdir()
+    plan_ntp = ss.Plan("NTP", KW)
+    demo_ov = ss.build(pid, plan_ntp, items, only="overall")
+    auds = [b for b in demo_ov.blocks.values() if isinstance(b, gr.Audio)]
+    ok([a.label for a in auds] == ["方法1（選ぶ方法）", "方法2（文字で書く方法）", "方法3（選ぶ方法）"] * len(KW),
+       "お題ごとに、方法1〜3 の番号と種類で音を出す（survey_v7。条件名は出さない）")
+    ok(not any(c in (a.label or "") for a in auds for c in "PNT"), "音のラベルに条件名がない")
+    ranks = [b for b in demo_ov.blocks.values() if isinstance(b, gr.Radio) and b.label in ("1位", "2位", "3位")]
+    ok(ranks and all(("方法2（文字で書く方法）", "方法2") in r.choices for r in ranks),
+       "全体の順位の選択肢にも種類を添える")
+    ok(bool(items["overall"].get("finals_note")), "最終音の前に一文を出す")
+    _orig = (ss.find_session, ss.summarize_session)
+    ss.find_session = lambda d, cond, kw: (Path(f"/s/{cond}/{kw}") if not (cond == "T" and kw == KW[1]) else None)
+    ss.summarize_session = lambda s: {"final_audio": f"{s}/final.wav"}
+    try:
+        rows = ss.overall_finals(pid, plan_ntp)
+    finally:
+        ss.find_session, ss.summarize_session = _orig
+    ok([(kw, n, c) for kw, n, c, _ in rows] == [(kw, n, c) for kw in KW for n, c in enumerate("NTP", 1)],
+       "並びはお題の順、その中は方法1〜3（順番 NTP なら 方法1＝N）")
+    ok(rows[0][3] == f"/s/N/{KW[0]}/final.wav" and rows[4][3] is None,
+       "セッションのない方法は空にする（落ちない）")
+    ok(all(p is None for *_, p in ss.overall_finals(pid, plan_ntp)), "セッションがまだ無くても落ちない")
 
 print()
 print("✅ 全て成功" if not fails else f"❌ {fails} 件失敗")

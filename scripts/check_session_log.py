@@ -187,6 +187,14 @@ def main() -> int:
         print(f"     #{e.get('history_no'):<3} {e.get('label', ''):22s} "
               f"{e.get('reason', ''):9s} "
               f"{ORIGIN_SHORT.get((e.get('provenance') or {}).get('origin'), '-')}")
+    # 取り消しで外した音（study_v14、2026-12-08 から）。番号は通し番号のまま（外しても詰めない）
+    removes = [e for e in log if e.get("action") == "history_remove"]
+    if removes:
+        print(f"     取り消しで外した音: {len(removes)} 件（"
+              + "、".join(f"#{e.get('history_no')} {e.get('cause', '')}" for e in removes) + "）")
+    unknown = [e for e in removes if e.get("history_no") not in {a.get("history_no") for a in adds}]
+    if unknown:
+        say(NG, f"履歴にない番号を外しています: {[e.get('history_no') for e in unknown]}")
     nos = [e.get("history_no") for e in adds]
     if nos != list(range(1, len(adds) + 1)):
         say(NG, f"履歴の番号が連番になっていません: {nos}")
@@ -201,8 +209,16 @@ def main() -> int:
     # 選択の回数と履歴の増え方。重複（同じ音）は足さないので「履歴 ≤ 選択」になる
     n_sel = (sum(len(e.get("selected_indices", [])) for e in evolves)
              + acts.get("seed_selection_choice", 0) + acts.get("return_to_gacha", 0))
-    n_auto = sum(e.get("reason") in ("selected", "returned") for e in adds)
-    if n_sel:
+    # 取り消しで外した分は、選択として使われていない（study_v14 から、選んだ時点で入り、取り消すと外れる）
+    n_auto = (sum(e.get("reason") in ("selected", "returned") for e in adds)
+              - sum(e.get("reason") in ("selected", "returned") for e in removes))
+    # study_v14 から、選んだ時点で入る。次の候補を出さずに決めた・左で選んで出し直した音も入るので、
+    # 「履歴 ≤ 選択」は成り立たない（件数を示すだけにする）
+    ui = str(meta.get("ui") or "")
+    picked_at_select = ui.startswith("study_v") and ui[7:].isdigit() and int(ui[7:]) >= 14
+    if n_sel and picked_at_select:
+        print(f"     選択 {n_sel} 回（次の候補・右へ・左に戻る）／選んだ時点で履歴に入れて残っている {n_auto} 件")
+    elif n_sel:
         mark = OK if n_auto <= n_sel else NG
         say(mark, f"選択 {n_sel} 回 → 自動で履歴に入った {n_auto} 件"
                   f"（差 {n_sel - n_auto} 件は同じ音の選び直しで、重複排除されたもの）")
@@ -225,7 +241,8 @@ def main() -> int:
                   f"（ガチャ往復 {prov.get('anchor_returns', 0)} 回・"
                   f"錨の追随 {prov.get('anchor_follows', 0)} 回・"
                   f"持ち帰りによる c* の置き換え {prov.get('anchor_replaced', '不明')} 回）")
-        labels = {e.get("label") for e in adds}
+        gone = {e.get("history_no") for e in removes}
+        labels = {e.get("label") for e in adds if e.get("history_no") not in gone}
         say(OK if f.get("label") in labels else NG,
             "確定した音は履歴にある" if f.get("label") in labels else "確定した音が履歴にありません")
         for k in ("final_audio_path", "final_full_audio_path"):
@@ -233,7 +250,8 @@ def main() -> int:
             if path:
                 say(OK if os.path.exists(path) else NG,
                     f"{k}: {'あり' if os.path.exists(path) else 'ありません'}")
-        before = sum(1 for e in log[:log.index(f)] if e.get("action") == "history_add")
+        before = (sum(1 for e in log[:log.index(f)] if e.get("action") == "history_add")
+                  - sum(1 for e in log[:log.index(f)] if e.get("action") == "history_remove"))
         if f.get("history_size") is not None and f["history_size"] != before:
             say(NG, f"history_size {f['history_size']} と確定時点の履歴 {before} 件が合いません")
 

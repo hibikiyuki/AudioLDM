@@ -79,7 +79,12 @@ LIKERT_MID = "どちらでもない"
 # 音は1つずつ鳴らし（別の音を鳴らすと前の音は止まる）、止めた音は次に鳴らすとき頭から
 # 2026-12-07（survey_v5）：録画の確認。事前アンケートの一番上に目立つ枠（recording_note）、最後に必須の質問
 # recording_checked（選択肢は「確かめた」だけ。選ばないと保存できない）。ほかの質問と保存の形は v4 と同じ
-SURVEY_VERSION = "survey_v5"
+# 2026-12-08（survey_v6）：全体のアンケートに、各方法の最終音をお題ごとに方法の番号で並べる（11-30 に決めていたが
+# 実装しておらず、PILOT02 で音が出なかった）。質問と保存の形は v5 と同じ
+# 2026-12-09（survey_v7）：二択の R1 と順位の B_rank を削り、7 件法だけにする（同じ比較を二重に聞かない。
+# 食い違いの確認の文もなくなる）。全体のアンケートで、方法の番号に「文字で書く方法／選ぶ方法」を添える
+# （どちらの画面だったかは伏せる必要がない。P と N はどちらも「選ぶ方法」なので区別は出ない）
+SURVEY_VERSION = "survey_v7"
 
 
 def likert_choices(low: str, high: str) -> list[tuple[str, str]]:
@@ -88,25 +93,18 @@ def likert_choices(low: str, high: str) -> list[tuple[str, str]]:
     return [(f"{i}\n{words[i]}" if i in words else str(i), str(i)) for i in range(1, 8)]
 
 
-def rank_score_conflicts(ranks: dict, scores: dict) -> list[tuple[str, str]]:
-    """順位が上なのに評価が低い組（a を b より上にしたのに、評価は a < b）。"""
-    out = []
-    for a in ranks:
-        for b in ranks:
-            ra, rb, sa, sb = ranks.get(a), ranks.get(b), scores.get(a), scores.get(b)
-            if None in (ra, rb, sa, sb):
-                continue
-            if ra < rb and sa < sb:
-                out.append((a, b))
-    return out
+def method_kind(cond: str) -> str:
+    """参加者に見せる方法の種類（survey_v7）。P と N は同じ「選ぶ方法」。"""
+    return "文字で書く方法" if cond == "T" else "選ぶ方法"
+
+
+def method_labels(order: str) -> dict[str, str]:
+    """方法の番号に種類を添えた見出し {"方法1": "方法1（選ぶ方法）", ...}。保存する値は番号のまま。"""
+    return {f"方法{n}": f"方法{n}（{method_kind(c)}）" for n, c in enumerate(order, 1)}
+
 DEFAULT_KEYWORDS = "元気の出る曲,しっとりする曲"
 BLOCK_LABELS = ["X", "Y", "Z"]
 DONE_MSG = "保存しました。次の画面に進みます。そのままお待ちください。"
-# 答えの食い違いを一度だけ確かめる（直させはしない。もう一度押せばそのまま進む）
-CONFLICT_AB_MSG = ("「どちらが近いか」の答えと、下の 1〜7 の大きさが逆になっています。"
-                   "このままでよければ、もう一度「次へ」を押してください。")
-CONFLICT_RANK_MSG = ("{a} を {b} より上の順位にしていますが、1〜7 では {b} のほうが高くなっています。"
-                     "このままでよければ、もう一度「回答を保存する」を押してください。")
 END_MSG = "## 以上で終わりです\nご協力ありがとうございました。実験者に声をかけてください。"
 
 CSS = """
@@ -220,6 +218,20 @@ def block_assignment(pid_dir: Path, plan: Plan, b: int) -> tuple[dict, list[str]
     return out, []
 
 
+def overall_finals(pid_dir: Path, plan: Plan) -> list[tuple[str, int, str, str | None]]:
+    """全体のアンケートに並べる最終音。お題の順、その中は方法1〜の順。
+
+    戻り値：[(お題, 方法番号, 条件, 最終音のパス or None), ...]
+    """
+    rows = []
+    for kw in plan.keywords:
+        for n, cond in enumerate(plan.order, 1):
+            s = find_session(pid_dir, cond, kw)
+            r = summarize_session(s) if s else None
+            rows.append((kw, n, cond, r.get("final_audio") if r else None))
+    return rows
+
+
 def ab_first_is_a(pid: str, b: int, n: int) -> bool:
     """聴き比べで、最初の音を A に置くか。くじではなく、ちょうど半々になるよう決める。
 
@@ -240,8 +252,9 @@ def fill(text: str, kw: str | None = None, n: int | None = None) -> str:
 class Section:
     """YAML の1節から作った部品の並び。"""
 
-    def __init__(self, spec: dict):
+    def __init__(self, spec: dict, option_labels: dict[str, str] | None = None):
         self.spec = spec
+        self.option_labels = option_labels or {}   # 順位の選択肢の見出し（値は変えない。survey_v7）
         self.items = spec["items"]
         self.comps: list[tuple[dict, list]] = []
         self.heads: list[tuple[dict, gr.Markdown]] = []   # 順位の質問の見出し（お題を差し込む）
@@ -266,7 +279,8 @@ class Section:
                 opts = it.get("options", ["方法1", "方法2", "方法3"])
                 self.heads.append((it, gr.Markdown(fill(it["text"]), elem_classes=["q-head"])))
                 with gr.Column(elem_classes=["rank-grid"]):
-                    c = [gr.Radio(opts, label=f"{i}位", elem_classes=["rank-row"])
+                    choices = [(self.option_labels.get(o, o), o) for o in opts]
+                c = [gr.Radio(choices, label=f"{i}位", elem_classes=["rank-row"])
                          for i in range(1, len(opts) + 1)]
             else:
                 raise ValueError(f"未知の type: {t}")
@@ -407,7 +421,25 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
                     gr.Markdown(items[key]["intro"])
                 else:
                     gr.Markdown(f"## {items[key]['title']}\n{items[key]['intro']}")
-                sec = Section(items[key])
+                if key == "overall":
+                    # 各方法の最終音（survey_v6。11-30 の決定を PILOT02 の後に実装）。S1・S2 は方法の番号で
+                    # 答えるので、音も方法の番号で並べる（条件名は出さない）
+                    gr.Markdown(items[key].get("finals_note", ""))
+                    finals_auds = []
+                    for b, kw in enumerate(plan.keywords, 1):
+                        gr.Markdown(f"**「{kw}」で最終的に選んだ音**")
+                        with gr.Row():
+                            finals_auds += [gr.Audio(label=method_labels(plan.order)[f"方法{n}"], type="filepath",
+                                                     interactive=False, show_download_button=False)
+                                            for n in range(1, len(plan.order) + 1)]
+
+                    def show_finals(auds=finals_auds):
+                        rows = overall_finals(pid_dir, plan)
+                        missing = [f"{kw}・方法{n}（{cond}）" for kw, n, cond, p in rows if not p]
+                        note = head_note + ("　最終音がそろっていません：" + "、".join(missing) if missing else "")
+                        return [note] + [str(resolve(p)) if p else None for _, _, _, p in rows]
+                    refresh.append((stage, show_finals, [staff_md] + finals_auds))
+                sec = Section(items[key], method_labels(plan.order) if key == "overall" else None)
                 sec.build()
                 btn = gr.Button("回答を保存する", variant="primary")
                 status = gr.Markdown(elem_classes=["status-line"])
@@ -464,16 +496,11 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
                             + sec.flat() + sec.head_comps() + ab.flat() + ab.head_comps()))
 
             def go_next(c, was_warned, *vals, ab=ab):
-                """1ページ目 → 2ページ目。A・B のどちらが近いかと 1〜7 の大小が逆なら、一度だけ確かめる。"""
-                ans, err = check([(ab, list(vals))])
+                """1ページ目 → 2ページ目（survey_v7 から、食い違いの確認はない）。"""
+                _ans, err = check([(ab, list(vals))])
                 if err:
                     return err, gr.update(), gr.update(), was_warned, c
-                conflict = rank_score_conflicts({"A": 1 if ans["R1"] == "A" else 2, "B": 1 if ans["R1"] == "B" else 2},
-                                                {"A": ans["R2"], "B": ans["R3"]})
-                if conflict and not was_warned:
-                    return (CONFLICT_AB_MSG, gr.update(), gr.update(), True, c)
-                return ("", gr.update(visible=False), gr.update(visible=True), was_warned,
-                        {**c, "ab_conflict_confirmed": bool(conflict)})
+                return "", gr.update(visible=False), gr.update(visible=True), was_warned, c
             ab_next.click(go_next, [ctx, warned] + ab.flat(), [ab_status, ab_box, cond_box, warned, ctx])
 
             def fn(c, *vals, sec=sec, ab=ab, stage=stage):
@@ -519,18 +546,12 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
                             + sec.flat() + sec.head_comps()))
 
             def fn(c, was_warned, *vals, sec=sec, stage=stage):
-                """順位と 1〜7 の評価が食い違ったら（上の順位なのに評価が低い）、一度だけ確かめる。"""
                 if not c:
                     return (*fail("（実験者へ）3つの音がそろっていません"), was_warned)
                 ans, err = check([(sec, list(vals))])
                 if err:
                     return (*fail(err), was_warned)
-                ranks = {x: int(str(v).rstrip("位")) for x, v in ans["B_rank"].items()}
-                conflict = rank_score_conflicts(ranks, {x: ans[f"B_{x}"] for x in BLOCK_LABELS})
-                if conflict and not was_warned:
-                    a, z = conflict[0]
-                    return (*fail(CONFLICT_RANK_MSG.format(a=a, b=z)), True)
-                return (*save(stage, {**c, "rank_conflict_confirmed": bool(conflict)}, ans), was_warned)
+                return (*save(stage, c, ans), was_warned)
             btn.click(fn, [ctx, warned] + sec.flat(), [status, btn, warned])
 
         # ---- 段階の切り替え ----

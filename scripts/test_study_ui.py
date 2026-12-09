@@ -104,36 +104,43 @@ def main() -> int:
         def n_dup(idxs):
             keys = [h["key"] for h in itf.selection_history]
             return sum(itf._sound_key(itf.current_results[j][0]) in keys for j in idxs)
+        def pick_right(sel, idxs):
+            """右の枠を順に押す（選ぶ・取り消し）。選んだ時点で一覧に入るので、入る前に重複を数える。
+            取り消した枠の重複は数え直す（重複なら一覧は増えも減りもしない）"""
+            nonlocal dup
+            counted = {}
+            for j in idxs:
+                if j not in sel:
+                    counted[j] = n_dup([j])
+                    dup += counted[j]
+                else:
+                    dup -= counted.pop(j, 0)
+                sel, m = c.toggle_right(j, sel)
+                st.append(m)
+            return sel
         st.append(c.next_right([0]))            # 右がまだない
         st.append(c.generate_left())
         st.append(c.start_right(None))          # 左で選んでいない
+        st.append(c.pick_left(4))
+        st.append(c.pick_left(2))               # 選び直し（4 は一覧から外れる）
         st.append(c.start_right(2))
         st.append(c.next_right([]))             # 右で選んでいない
-        dup += n_dup([1, 3])
-        st.append(c.next_right([1, 3]))
+        sel = pick_right([], [1, 3, 5, 5])      # 5 は選んで取り消す
+        st.append(c.next_right(sel))
         st.append(c.back_left([4]))             # 1回進めただけで戻ろうとした（下限 2）
-        dup += n_dup([1, 3])
-        st.append(c.next_right([1, 3]))
+        sel = pick_right([], [1, 3])
+        st.append(c.next_right(sel))
         st.append(c.back_left([0, 1]))          # 2つ選んで戻ろうとした
-        # 持ち帰る音が既に残した音と同じか（P のエリートは前の回の音そのもの）
-        dup += n_dup([4])
-        st.append(c.back_left([4]))
+        sel = pick_right([], [4])               # 持ち帰る音（P のエリートは前の回の音そのもの）
+        st.append(c.back_left(sel))
         right_after_back = list(c.right_paths)
-        st.append(c.star("right", 0))           # 右は片づいている
-        st.append(c.star("left", 5))
-        st.append(c.start_right(0))
-        dup += n_dup([2])
-        st.append(c.next_right([2]))
-        # ★ を付ける右の枠。P ではエリート（既に残した音そのもの）が右のどこかに入るので、
-        # それに当たると「もう残してあります」になる（出てくる音の違いで、画面の違いではない）。
-        # P で重複しない枠を選び、N でも同じ枠に付ける
-        if cond == "P":
-            keys = [h["key"] for h in itf.selection_history]
-            star_j = next(j for j in range(5, -1, -1)
-                          if itf._sound_key(itf.current_results[j][0]) not in keys)
-        st.append(c.star("right", star_j))
-        st.append(c.star("right", star_j))      # 同じ音をもう一度
+        st.append(c.toggle_right(0, [])[1])     # 右は片づいている
+        st.append(c.pick_left(5))
+        st.append(c.start_right(5))
+        sel = pick_right([], [2])
+        st.append(c.next_right(sel))
         st.append(c.generate_left())            # 出し直し
+        st.append(c.pick_left(1))
         st.append(c.start_right(1))
         st.append(c.decide(None, text_mode=False))
         choices = c.history_choices()
@@ -201,13 +208,15 @@ def main() -> int:
 
     print("\n[5] 左右の切り替え")
     check("左へ戻ると右の候補は片づく", p["right_after_back"] == [])
-    check("右が片づいている間は右の★を受け付けない", p["status"][10] == MSG["star_none"])
-    check("1回進めただけでは左に戻れない", p["status"][6] == MSG["back_too_early"].format(k=1), p["status"][6])
+    # 位置は上の操作の順（0 から数える）。12 = 1 回進めただけの「左に戻る」、19 = 右が片づいた後の「選ぶ」
+    check("右が片づいている間は右を選べない", p["status"][19] == MSG["right_none"], p["status"][19])
+    check("1回進めただけでは左に戻れない", p["status"][12] == MSG["back_too_early"].format(k=1), p["status"][12])
+    check("2つ選んで左に戻ろうとしたら、1つだけと言う", p["status"][16] == MSG["right_need_one"], p["status"][16])
 
     print("\n[6] T")
     tmp = tempfile.mkdtemp()
     _, c, itf = make(tmp, "T")
-    st = [c.generate_text("  "), c.generate_text("やさしいピアノ"), c.star("text", 2),
+    st = [c.generate_text("  "), c.generate_text("やさしいピアノ"), c.star(2),
           c.decide(c.history_choices()[0], text_mode=True)]
     check("空欄では生成しない", st[0] == MSG["text_need_prompt"])
     check("生成して6個出る", len(c.text_paths) == 6, st[1])
@@ -217,27 +226,31 @@ def main() -> int:
           any(e["action"] == "text_baseline_generate" for e in log)
           and any(e["action"] == "text_baseline_final" for e in log))
 
-    print("\n[6b] T の最初の音（最初の生成の6個から ★ を付けるまで生成し直せない）")
-    tmp = tempfile.mkdtemp()
-    demo, c, itf = make(tmp, "T")
-    s1 = c.generate_text("やさしいピアノ")
-    first_paths = list(c.text_paths)
-    s2 = c.generate_text("明るいギター")          # ★ を付ける前の生成し直し
-    unchanged = c.text_paths == first_paths
-    s3 = c.star("text", 4)
-    s4 = c.generate_text("明るいギター")
-    s5 = c.star("text", 1)
-    check("最初の生成の後は ★ を頼む", s1 == MSG["text_shown_first"].format(n=6), s1)
-    check("★ の前は生成し直せない", s2 == MSG["text_first_need"] and unchanged, s2)
-    check("最初の ★ で「ここからは自由に」", s3.startswith("★") and "自由に" in s3, s3)
-    check("★ の後は生成し直せる", s4 == MSG["text_shown"].format(n=6), s4)
-    check("2つ目からの ★ はふつうの文", s5 == MSG["star_added"].format(label=s5[2:].split(" を")[0]), s5)
-    log = json.load(open(os.path.join(tmp, "interaction_log.json"), encoding="utf-8"))
-    fp = [e for e in log if e["action"] == "text_first_pick"]
-    check("最初の音がログに残る（1つだけ、1回目の生成の音）",
-          len(fp) == 1 and fp[0]["round"] == 1 and fp[0]["audio_path"] == first_paths[4], str(fp))
-    from summarize_study_logs import first_pick as _fp  # noqa: E402
-    check("集計で T の最初の音が引ける", _fp(log)[0] == first_paths[4])
+    print("\n[6b] T の最初の音（study_v14：最初の生成の6個から無作為に1つ。参加者には求めない）")
+    import random as _random
+    picked = set()
+    for seed in range(12):
+        tmp = tempfile.mkdtemp()
+        demo, c, itf = make(tmp, "T")
+        c._rng = _random.Random(seed)
+        s1 = c.generate_text("やさしいピアノ")
+        first_paths = list(c.text_paths)
+        s2 = c.generate_text("明るいギター")          # すぐに生成し直せる
+        log = json.load(open(os.path.join(tmp, "interaction_log.json"), encoding="utf-8"))
+        fp = [e for e in log if e["action"] == "text_first_pick"]
+        if seed == 0:
+            check("最初の生成の後、★ を頼まない", s1 == MSG["text_shown"].format(n=6), s1)
+            check("★ を付けなくても生成し直せる", s2 == MSG["text_shown"].format(n=6) and c.text_paths != first_paths, s2)
+            check("最初の音がログに残る（1つだけ、1回目の生成の音、無作為と記す）",
+                  len(fp) == 1 and fp[0]["round"] == 1 and fp[0]["how"] == "random"
+                  and fp[0]["audio_path"] == first_paths[fp[0]["index"]], str(fp))
+            check("最初の音は「残した音」に入れない", c.history_choices() == [], str(c.history_choices()))
+            from summarize_study_logs import first_pick as _fp  # noqa: E402
+            check("集計で T の最初の音が引ける", _fp(log)[0] == first_paths[fp[0]["index"]])
+        picked.add(fp[0]["index"])
+    check("最初の音の位置は毎回同じではない（無作為）", len(picked) > 2, str(sorted(picked)))
+    for msg_key in ("text_first_need", "text_first_done", "text_shown_first", "star_dup"):
+        check(f"最初の 1 つを頼む文はもう使わない（{msg_key}）", msg_key not in MSG)
     ph = [b.placeholder for b in demo.blocks.values() if isinstance(b, gr.Textbox) and b.visible is not False]
     check("入力欄に例文を出さない", ph == ["ここに書いてください"], str(ph))
 
@@ -247,10 +260,10 @@ def main() -> int:
         c.min_search_seconds = 180
         if cond == "T":
             c.generate_text("やさしいピアノ")
-            c.star("text", 0)
+            c.star(0)
         else:
             c.generate_left()
-            c.star("left", 0)
+            c.pick_left(0)
             c.start_right(0); c.next_right([0]); c.next_right([0])   # 右の下限を満たしておく
         ch = next(h for h in c.history_choices() if "左" in h or "生成" in h)
         early = c.decide(ch, text_mode=cond == "T")
@@ -266,7 +279,7 @@ def main() -> int:
     print("\n[6d] 上限の知らせ（画面の下の帯。打ち切りはしない）")
     import datetime as _dt
     demo0, c0, _ = make(tempfile.mkdtemp(), "P")
-    check("上限を決めなければ、帯も時計も置かない",
+    check("上限も最低時間も決めなければ、帯も時計（2 秒ごとの確認）も置かない",
           not any(isinstance(b, gr.Timer) for b in demo0.blocks.values()) and not c0.time_up())
     itf = make_interface(tempfile.mkdtemp())
     itf.iec_system = StubSystem()
@@ -284,7 +297,7 @@ def main() -> int:
     check("上限を過ぎたら出す", c.time_up() and c.time_up())
     log = json.load(open(os.path.join(itf.session_dir, "interaction_log.json"), encoding="utf-8"))
     check("出したことをログに1回だけ残す", sum(e["action"] == "time_up_shown" for e in log) == 1)
-    c.star("left", 0)
+    c.pick_left(0)
     c.start_right(0); c.next_right([0]); c.next_right([0])
     c.decide(c.history_choices()[-1], text_mode=False)
     check("決めたら消す", c.decided and not c.time_up())
@@ -339,8 +352,8 @@ def main() -> int:
             c.generate_left()                  # やり直し
             c.start_right(5)
             c.next_right([1])
-            c.star("right", 3)
-            choice = c.history_choices()[0]    # 最後に残した音（やり直した後の系統）
+            c.toggle_right(3, [])
+            choice = c.history_choices()[0]    # 最後に選んだ音（やり直した後の系統）
         else:
             choice = next(h for h in c.history_choices() if "右 1回目" in h)
         c.decide(choice, text_mode=False)
@@ -551,7 +564,7 @@ def main() -> int:
         st, back = [], []
         c.generate_left(); back.append(c.can_back_left())
         st.append(c.start_right(0)); back.append(c.can_back_left())
-        c.star("right", 0)
+        c.toggle_right(0, [])
         st.append(c.decide(c.history_choices()[0], text_mode=False))     # 一度も届いていない
         st.append(c.back_left([1]))
         st.append(c.next_right([1])); back.append(c.can_back_left())
@@ -568,8 +581,18 @@ def main() -> int:
         check(f"{cond}: 右に出すたびに、あと何回かを添える",
               st[0].endswith(MSG["right_steps_left_first"].format(k=2))
               and st[3].endswith(MSG["right_steps_left_first"].format(k=1))
-              and st[4] == MSG["right_shown"].format(n=6)
+              and st[4] == MSG["right_shown"].format(n=6) + MSG["right_steps_done_first"]
               and st[6].endswith(MSG["right_steps_left"].format(k=2)), str([st[0], st[3], st[4], st[6]]))
+        # 届いたその回だけ添える（12-09）。3 回目以降は言わない。2 つ目の区間で届いたときは「左に戻る」だけ
+        _, c2, _ = make(tempfile.mkdtemp(), cond)
+        c2.generate_left(); c2.start_right(0)
+        m = [c2.next_right([0]), c2.next_right([0]), c2.next_right([0])]
+        c2.back_left([0]); c2.start_right(0)
+        m += [c2.next_right([0]), c2.next_right([0])]
+        check(f"{cond}: 使えるようになったその回だけ知らせる",
+              m[1].endswith(MSG["right_steps_done_first"]) and m[2] == MSG["right_shown"].format(n=6)
+              and m[4].endswith(MSG["right_steps_done"]) and not m[4].endswith(MSG["right_steps_done_first"]),
+              str(m))
         check(f"{cond}: 届く前は決められない", st[1] == MSG["decide_before_steps"].format(m=2), st[1])
         check(f"{cond}: 届く前の「左に戻る」は断る", st[2] == MSG["back_too_early"].format(k=2)
               and st[7] == MSG["back_too_early"].format(k=2), str([st[2], st[7]]))
@@ -589,11 +612,12 @@ def main() -> int:
               == ("2+0+0", 2, 2, 1),
               str((r["right_run_evolves"], r["max_run_evolve"], r["n_back_too_early"], r["n_decide_before_steps"])))
     check("P と N で状況欄の文が同じ", runs12["P"]["st"] == runs12["N"]["st"])
-    hits = sorted({w for k in ("right_steps_left", "right_steps_left_first", "back_too_early", "decide_before_steps")
+    hits = sorted({w for k in ("right_steps_left", "right_steps_left_first", "back_too_early", "decide_before_steps",
+                               "right_steps_done", "right_steps_done_first")
                    for w in FORBIDDEN if w in MSG[k]} | {w for w in FORBIDDEN if w in TRIAL_NOTE})
     check("新しい文に専門用語がない", not hits, str(hits))
     _, cT, _ = make(tempfile.mkdtemp(), "T")
-    cT.generate_text("やさしいピアノ"); cT.star("text", 0)
+    cT.generate_text("やさしいピアノ"); cT.star(0)
     check("T は下限と関係なく決められる", "決めました" in cT.decide(cT.history_choices()[0], text_mode=True))
     for cond in ("P", "N", "T"):
         itf = make_interface(tempfile.mkdtemp())
@@ -611,39 +635,90 @@ def main() -> int:
     check("試行の番号を渡さなければ（練習）一文を出さない",
           not any(isinstance(b, gr.Markdown) and b.value == TRIAL_NOTE for b in demo0.blocks.values()))
     backs = [b for b in demo0.blocks.values() if isinstance(b, gr.Button) and b.value == "← 左に戻る"]
-    check("「← 左に戻る」は最初は押せない", len(backs) == 1 and backs[0].interactive is False)
+    check("「← 左に戻る」は最初はグレー（押すと理由が出る。study_v14 から押せなくはしない）",
+          len(backs) == 1 and backs[0].interactive is not False and "btn-off" in (backs[0].elem_classes or []))
 
-    print("\n[13] 終え方：★ で残した音が、一覧で選ばれた状態になる（study_v12、P・N・T）")
-    from audioldm.study_ui import _star_outputs  # noqa: E402
-    check("版は study_v13", UI_VERSION == "study_v13")
-    for cond in ("P", "N", "T"):
-        _, c13, itf13 = make(tempfile.mkdtemp(), cond)
-        if cond == "T":
-            c13.generate_text("やさしいピアノ"); c13.star("text", 0)       # 最初の音
-            msg = c13.star("text", 3)
-        else:
-            c13.generate_left()
-            msg = c13.star("left", 2)
-        first = c13.last_star_choice
-        upd = _star_outputs(c13, msg)
-        check(f"{cond}: 残した音が一覧の先頭（新しい順）で、選ばれた状態になる",
-              first == c13.history_choices()[0] and upd[1].get("value") == first, f"{first} / {upd[1]}")
-        check(f"{cond}: ★ では試聴の欄を空にする（鳴らさない）", upd[2].get("value", "x") is None, str(upd[2]))
-        check(f"{cond}: 状況欄で、選ばれた状態になったことを知らせる",
-              msg.startswith("★ ") and msg.endswith("「残した音」で、この音が選ばれています。"), msg)
-        if cond == "T":
-            c13.star("text", 0)
-            again = c13.last_star_choice
-            check("T: もう残してある音に ★ を押すと、その音が選ばれた状態になる",
-                  again == c13.history_choices()[-1], str(again))
-        else:
-            c13.star("left", 2)
-            check(f"{cond}: もう残してある音に ★ を押すと、その音が選ばれた状態になる",
-                  c13.last_star_choice == first)
-        if cond != "T":
-            miss = c13.star("right", 0)          # まだ右に入っていない
-            check(f"{cond}: 残せなかったときは、選ばれた状態を変えない",
-                  c13.last_star_choice is None and _star_outputs(c13, miss)[1].get("value", "unset") == "unset")
+    print("\n[13] 選んだ時点で「残した音」に入り、取り消すと外れる（study_v14、P・N）。T の ★ も同じ扱い")
+    from audioldm.study_ui import STAR, STARRED, _list_outputs  # noqa: E402
+    check("版は study_v14", UI_VERSION == "study_v14")
+    runs13 = {}
+    for cond in ("P", "N"):
+        tmp = tempfile.mkdtemp()
+        demo13, c13, itf13 = make(tmp, cond)
+        labels13 = [b.value for b in demo13.blocks.values() if isinstance(b, gr.Button)]
+        check(f"{cond}: 「★ 残す」のボタンがない", not any("残す" in v for v in labels13), str(set(labels13)))
+        c13.generate_left()
+        m1 = c13.pick_left(2)
+        h1 = c13.history_choices()
+        upd = _list_outputs(c13)
+        check(f"{cond}: 左で選んだ時点で一覧に入り、選ばれた状態になる（試聴の欄は空に）",
+              len(h1) == 1 and "左 1回目の3" in h1[0] and upd[0].get("value") == h1[0]
+              and upd[1].get("value", "x") is None, f"{h1} / {upd}")
+        c13.pick_left(4)
+        h2 = c13.history_choices()
+        check(f"{cond}: 左で選び直すと、前の音は一覧から外れる",
+              len(h2) == 1 and "左 1回目の5" in h2[0] and c13.list_value() == h2[0], str(h2))
+        c13.start_right(4)
+        check(f"{cond}: 右へ進んだ音はそのまま残る（「この音で右へ」で重ねて入らない）",
+              len(c13.history_choices()) == 1, str(c13.history_choices()))
+        keys = [h["key"] for h in itf13.selection_history]
+        fresh = [j for j in range(6) if itf13._sound_key(itf13.current_results[j][0]) not in keys]
+        a, b = fresh[0], fresh[1]
+        sel, _ = c13.toggle_right(a, [])
+        sel, _ = c13.toggle_right(b, sel)
+        n_after_pick = len(c13.history_choices())
+        focus, top = c13.list_value(), c13.history_choices()[0]
+        sel, _ = c13.toggle_right(b, sel)          # 取り消し
+        n_after_unpick = len(c13.history_choices())
+        check(f"{cond}: 右で選ぶと一覧に入り、最後に選んだ音が選ばれた状態になる",
+              n_after_pick == 3 and focus == top and f"右 1回目の{b + 1}" in top, f"{n_after_pick} / {focus}")
+        check(f"{cond}: 右で取り消すと一覧から外れ、選ばれた状態も外れる",
+              n_after_unpick == 2 and c13.list_value() is None, f"{n_after_unpick} / {c13.list_value()}")
+        c13.next_right(sel)
+        sel2, _ = c13.toggle_right(0, [])
+        c13.toggle_right(0, sel2)
+        check(f"{cond}: 次の候補を出した後は、前に選んだ音は外れない",
+              any(f"右 1回目の{a + 1}" in h for h in c13.history_choices()), str(c13.history_choices()))
+        log = json.load(open(os.path.join(tmp, "interaction_log.json"), encoding="utf-8"))
+        rem = [e for e in log if e["action"] == "history_remove"]
+        nos = [e["history_no"] for e in log if e["action"] == "history_add"]
+        check(f"{cond}: 外したことをログに残す（左の選び直し・右の取り消し）",
+              [e["cause"] for e in rem][:2] == ["repick", "unpick"], str([e["cause"] for e in rem]))
+        check(f"{cond}: 履歴の番号は外しても重ならない（通し番号）", nos == list(range(1, len(nos) + 1)), str(nos))
+        from summarize_study_logs import first_pick as _fp2, summarize_session as _sum13  # noqa: E402
+        check(f"{cond}: 集計の最初の音は、選び直した後の音（外れた音は飛ばす）",
+              _fp2(log) == (c13.left_paths[4], "ガチャ1回目 候補4"), str(_fp2(log)))
+        r13 = _sum13(Path(tmp))
+        check(f"{cond}: 集計の件数は、入れた数から外した数を引く",
+              r13["n_history"] == len(c13.history_choices()) and r13["n_history_removed"] == len(rem),
+              f"{r13['n_history']} / {len(c13.history_choices())} / {r13['n_history_removed']}")
+        c13.toggle_right(1, [])
+        c13.next_right([1])
+        c13.decide(c13.history_choices()[0], text_mode=False)
+        import subprocess  # noqa: E402
+        chk = subprocess.run([sys.executable, str(Path(__file__).parent / "check_session_log.py"), tmp],
+                             capture_output=True, text=True)
+        # テスト用の生成器は音のファイルを書かないので、ファイルが「ない」という指摘は数えない
+        ng = [ln for ln in chk.stdout.splitlines() if "❌" in ln and "問題" not in ln
+              and "見つかりません" not in ln and "ありません" not in ln]
+        check(f"{cond}: 点検スクリプトが、外した音のあるログを通す（番号・件数・確定した音）",
+              not ng and "取り消しで外した音" in chk.stdout and "確定した音は履歴にある" in chk.stdout, str(ng))
+        runs13[cond] = c13
+    _, c13t, itf13t = make(tempfile.mkdtemp(), "T")
+    c13t.generate_text("やさしいピアノ")
+    m_on = c13t.star(3)
+    focus_t = c13t.list_value()
+    m_off = c13t.star(3)
+    check("T: ★ で一覧に入り、選ばれた状態になる",
+          m_on.startswith("★ ") and focus_t is not None and "生成 1回目の4" in focus_t, f"{m_on} / {focus_t}")
+    check("T: もう一度押すと一覧から外れる", m_off.endswith("から外しました。") and c13t.history_choices() == []
+          and c13t.list_value() is None, m_off)
+    c13t.star(1); c13t.star(5)
+    check("T: ★ の付いた枠が分かる（ボタンの表示に使う）", c13t.starred() == [1, 5], str(c13t.starred()))
+    c13t.generate_text("明るいギター")
+    check("T: 生成し直すと ★ の印は消え、残した音は一覧に残る",
+          c13t.starred() == [] and len(c13t.history_choices()) == 2, str(c13t.history_choices()))
+    check("T: ★ のボタンの言葉（取り消し方を書く）", STAR == "★ 残す" and "取り消し" in STARRED)
     for cond in ("P", "T"):
         itf = make_interface(tempfile.mkdtemp())
         itf.iec_system = StubSystem()
@@ -654,6 +729,83 @@ def main() -> int:
         trig = [t for d in demo.config["dependencies"] for t in d["targets"] if t[0] == radio._id]
         check(f"{cond}: 一覧の試聴は、参加者が押したとき（input）だけ。プログラムからの変更（change）では鳴らさない",
               ("input" in [t[1] for t in trig]) and ("change" not in [t[1] for t in trig]), str(trig))
+
+    print("\n[14] 状況欄の赤・グレーのボタン・経過時間・波形の位置から再生（study_v14、P・N・T 共通）")
+    from audioldm.study_ui import (BTN_OFF, PLAY_HEAD, STUDY_CSS, Err, _status, clock_html)  # noqa: E402
+    _, ce, _ = make(tempfile.mkdtemp(), "P")
+    errs = [ce.next_right([0]), ce.start_right(None), ce.pick_left(0)]
+    ce.generate_left()
+    errs += [ce.start_right(None), ce.toggle_right(0, [])[1]]
+    ce.pick_left(0); ce.start_right(0)
+    errs += [ce.next_right([]), ce.back_left([1]), ce.decide(None, text_mode=False),
+             ce.decide(ce.history_choices()[0], text_mode=False), ce.pick_left(1)]
+    check("断る文はすべて赤く出す印（Err）付き", all(isinstance(m, Err) for m in errs),
+          str([(type(m).__name__, m[:14]) for m in errs]))
+    oks = [ce.toggle_right(1, [])[1]]
+    ce.next_right([1])
+    oks.append(ce.next_right([1]))
+    check("ふつうの文は印なし", not any(isinstance(m, Err) for m in oks), str(oks))
+    check("pick_left は右にいる間、左に戻るよう言う", errs[-1] == MSG["left_not_now"], errs[-1])
+    u_err, u_err2, u_ok = _status(errs[0]), _status(errs[0]), _status(oks[0])
+    check("状況欄：赤のときは status-error、続けて出すと光り方を入れ替える",
+          "status-error" in u_err["elem_classes"] and "status-error" in u_err2["elem_classes"]
+          and set(u_err["elem_classes"]) != set(u_err2["elem_classes"]), f"{u_err['elem_classes']} / {u_err2['elem_classes']}")
+    check("状況欄：ふつうの文に戻ると赤を外す", u_ok["elem_classes"] == ["status-line"], str(u_ok["elem_classes"]))
+    check("赤とグレーの見た目を CSS に書く", ".status-error" in STUDY_CSS and "button.btn-off" in STUDY_CSS)
+    _, cb, _ = make(tempfile.mkdtemp(), "N")
+    r0 = (cb.start_ready(), cb.next_ready([]), cb.back_ready([]), cb.decide_ready(False))
+    cb.generate_left()
+    r1 = cb.start_ready()
+    cb.pick_left(3)
+    r2 = cb.start_ready()
+    cb.start_right(3)
+    r3 = (cb.start_ready(), cb.next_ready([]), cb.next_ready([2]), cb.back_ready([2]))
+    cb.next_right([2]); cb.next_right([2])
+    r4 = (cb.back_ready([2]), cb.back_ready([1, 2]), cb.back_ready([]))
+    cb.list_choice = None
+    r5 = cb.decide_ready(False)
+    cb.list_choice = cb.history_choices()[0]
+    r6 = cb.decide_ready(False)
+    check("使えるか：最初は全部グレー", r0 == (False, False, False, False), str(r0))
+    check("使えるか：「この音で右へ」は左で選んでから", (r1, r2) == (False, True), str((r1, r2)))
+    check("使えるか：右では「次の候補を出す」は選んでから、「← 左に戻る」は2回進めるまでグレー",
+          r3 == (False, False, True, False), str(r3))
+    check("使えるか：「← 左に戻る」は 1 つだけ選んでいるとき（2 つ以上・0 はグレー）", r4 == (True, False, False), str(r4))
+    check("使えるか：「これに決める」は一覧で選んでから", (r5, r6) == (False, True), str((r5, r6)))
+    cb.min_search_seconds = 600
+    check("使えるか：最低時間の前の「これに決める」はグレー", not cb.decide_ready(False))
+    for cond in ("P", "N", "T"):
+        demo, c14, _ = make(tempfile.mkdtemp(), cond)
+        bl = list(demo.blocks.values())
+        btn = {b.value: b for b in bl if isinstance(b, gr.Button)}
+        names = ["これに決める"] + (["生成"] if cond == "T" else ["この音で右へ →", "次の候補を出す", "← 左に戻る"])
+        check(f"{cond}: 最初に使えないボタンはグレーで始まる（押せなくはしない）",
+              all(BTN_OFF in (btn[n].elem_classes or []) and btn[n].interactive is not False for n in names),
+              str({n: btn[n].elem_classes for n in names}))
+        clocks = [b for b in bl if isinstance(b, gr.HTML) and "study-clock" in (b.value or "")]
+        check(f"{cond}: 見出しの横に経過時間（始める前は 0:00）",
+              len(clocks) == 1 and "経過時間 0:00" in clocks[0].value and 'data-elapsed=""' in clocks[0].value,
+              str([b.value for b in clocks]))
+        if cond == "T":
+            gen = btn["生成"]
+            box = next(b for b in bl if isinstance(b, gr.Textbox) and b.visible is not False)
+            trig = [(t[1], d["outputs"]) for d in demo.config["dependencies"] for t in d["targets"] if t[0] == box._id]
+            check("T: 入力欄が変わるたびに「生成」のグレーを描き直す",
+                  any(ev == "change" and gen._id in outs for ev, outs in trig), str(trig))
+    import datetime as _dt2
+    _, ck, _ = make(tempfile.mkdtemp(), "P")
+    ck.limit_seconds = 300
+    ck.generate_left()
+    ck.started_at -= _dt2.timedelta(seconds=125)
+    h = clock_html(ck)
+    check("経過時間：最初の操作からの秒と上限を渡す（数え上げはブラウザ）",
+          'data-elapsed="125' in h and 'data-limit="300"' in h and "経過時間 2:05" in h, h)
+    check("経過時間：ブラウザで受け取った時刻から数える（時計のずれに左右されない）",
+          "performance.now()" in PLAY_HEAD and "dataset.elapsed" in PLAY_HEAD)
+    check("波形を押せるようにする（v8〜v13 の pointer-events: none をやめる）",
+          ".cell .waveform-container { pointer-events: none; }" not in STUDY_CSS)
+    check("波形を押したら、止まっていれば再生を押す（鳴っていればそのまま位置だけ動く）",
+          "closest('.waveform-container')" in PLAY_HEAD and "!isPlaying(b)" in PLAY_HEAD)
 
     print("\n" + "=" * 56)
     print("✅ 全て成功" if ok else "❌ 失敗あり")
