@@ -343,6 +343,8 @@ class IECInterface:
                     pass
 
             self.iec_system.ga_mode = "conditioning"
+            # 初期化をやり直すと右は消える。戻る前の右の控えも捨てる（study_v15）
+            self._stage2_snapshot = None
             # 初期化の引き直しもガチャの1回として数える（「ガチャ1回目」が重ならないように）
             init_count = getattr(self, "_init_count", 0)
             if init_count > 0:
@@ -430,6 +432,8 @@ class IECInterface:
         compute_started_at = datetime.now()
         winner_index = int(winner_label.split()[-1])
         is_gacha_return = self.iec_system._seed_selection_base_embedding is not None
+        # 左で選んで右へ進む＝持ち帰りを確定する。戻る前の右には戻らない（study_v15）
+        self._stage2_snapshot = None
         # 選んだ時点で履歴に残す（生成後は候補群が別物になる）
         self.add_to_history(self.make_gacha_final_pick(winner_index), "selected")
 
@@ -523,6 +527,14 @@ class IECInterface:
         progress(0, desc="選択個体のCLAP embeddingでx_T候補を生成中...")
         index = selected_checkboxes[0]
         self.add_to_history(self.make_iec_final_pick(index), "returned")
+        # 戻る直前の右の状態を控える（左で選ばずに右を続けるとき resume_stage2 で戻す。study_v15）。
+        # 左で選ばないまま、もう一度戻った（左の出し直し）なら、先に右の状態へ戻してから戻り直す。
+        # 左で選んで右へ進む（select_seed_winner）か、初期化をやり直す（run_seed_selection）と捨てる
+        redraw = getattr(self, "_stage2_snapshot", None) is not None
+        if redraw:
+            self.iec_system.restore_stage2(self._stage2_snapshot)
+        snap = getattr(self.iec_system, "snapshot_stage2", None)
+        self._stage2_snapshot = snap() if snap else None
 
         try:
             # 選択非反映条件（N）では、持ち帰った音で c* を置き換えない。置き換えると
@@ -552,6 +564,8 @@ class IECInterface:
                 "timestamp": datetime.now().isoformat(),
                 "action": "return_to_gacha",
                 "source_index": index,
+                # 左で選ばないまま、もう一度戻った（左の出し直し。study_v15）
+                "redraw": redraw,
                 # 持ち帰った音の出自と、それで c* が置き換わったか（N では常に False）
                 "source_provenance": returned_prov,
                 "anchor_kept": keep_anchor,
@@ -586,6 +600,27 @@ class IECInterface:
             import traceback
             traceback.print_exc()
             return self.seed_selection_audio_paths, error_msg, ""
+
+    def resume_stage2(self) -> bool:
+        """ガチャへ戻った後、左で選ばずに右（第2段階）を続ける（study_v15、左に戻っても右を消さない）。
+
+        戻る直前の右の状態（共有の x_T・乱数列・持ち帰りの記録）に戻す。右の個体群と c* は
+        ガチャで変わらないので、そのまま次の世代を作れる。控えがなければ（戻っていない）何もしない。
+        左の候補はそのまま残るが、右を続けた後はそこから右へは進めない（画面が止める）。"""
+        snap = getattr(self, "_stage2_snapshot", None)
+        if snap is None:
+            return False
+        self.iec_system.restore_stage2(snap)
+        self._stage2_snapshot = None
+        self._log({
+            "timestamp": datetime.now().isoformat(),
+            "action": "resume_right",
+            "gacha_round": self._gacha_round,
+            "generation": self.iec_system.population.generation_number,
+            # N では常に False（戻しても c* は出発点のまま）。P は戻した後の c* を置き換えていない
+            "anchor_replaced": getattr(self.iec_system, "_anchor_replaced", 0),
+        })
+        return True
 
     def run_variation_gacha(
         self,

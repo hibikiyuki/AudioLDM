@@ -182,7 +182,8 @@ def right_steps_reached(log: list[dict], need: int = MIN_RIGHT_STEPS) -> bool:
             run += 1
             if run >= need:
                 return True
-        elif act in ("initialization", "seed_selection", "return_to_gacha"):
+        # study_v15 から「← 初期値を引き直す」では区間を切らない（左で選ばずに右を続けられる。画面の数え方と同じ）
+        elif act in ("initialization", "seed_selection"):
             run = None
     return False
 
@@ -474,7 +475,7 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
                     warned += 1
             if not steps_told and right_steps_reached(log):
                 steps_told = True
-                print(f"  ⏱ 右で{MIN_RIGHT_STEPS}回続けて進めました（ここから「左に戻る」と「決める」が使えます）",
+                print(f"  ⏱ 右で{MIN_RIGHT_STEPS}回続けて進めました（ここから「初期値を引き直す」と「決める」が使えます）",
                       flush=True)
             if decided(log):
                 res["decided"] = True

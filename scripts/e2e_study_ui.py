@@ -2,8 +2,8 @@
 
   HF_HOME=/tmp/huggingface_cache NUMBA_CACHE_DIR=/tmp/numba_cache python scripts/e2e_study_ui.py
 
-P で 左（選ぶ・選び直す）→右→選ぶ→次へ→（早すぎる左へ戻る）→次へ→左へ戻る→右→選ぶ・取り消し→出し直し→右→決める、
-T で 生成→★・取り消し→★→決める を行い（study_v14）、
+P で 左（選ぶ・選び直す）→右→選ぶ→次へ→（早すぎる左へ戻る）→次へ→左へ戻る→左の出し直し→右を続ける→
+左へ戻る→右→選ぶ・取り消し→出し直し→右→決める、T で 生成→★・取り消し→★→決める を行い（study_v15）、
 各操作の時間・状況欄の文・点検スクリプトの結果を出す。
 """
 import json, os, sys, time
@@ -28,6 +28,8 @@ for step, fn in [("left", lambda: c.generate_left()), ("pick", lambda: c.pick_le
                  ("sel1", lambda: c.toggle_right(1, [])[1]), ("sel3", lambda: c.toggle_right(3, [1])[1]),
                  ("next", lambda: c.next_right([1, 3])), ("back_early", lambda: c.back_left([0])),
                  ("next2", lambda: c.next_right([2])), ("back", lambda: c.back_left([0])),
+                 ("redraw", lambda: c.back_left([0])), ("resume", lambda: c.next_right([0])),
+                 ("back2", lambda: c.back_left([1])),
                  ("pick2", lambda: c.pick_left(4)), ("start2", lambda: c.start_right(4)),
                  ("sel5", lambda: c.toggle_right(5, [])[1]), ("unsel5", lambda: c.toggle_right(5, [5])[1]),
                  ("redraw", lambda: c.generate_left()), ("pick3", lambda: c.pick_left(0)),

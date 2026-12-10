@@ -175,10 +175,29 @@ def main() -> int:
         else:
             if all("c_star_changed" in e for e in rets):
                 n = sum(bool(e["c_star_changed"]) for e in rets)
-                print(f"     持ち帰りで c* が置き換わった回数: {n}")
+                # study_v15：左で選ばずにもう一度戻った・右を続けたときの持ち帰りは、右に使われていない
+                used, pending = 0, 0
+                for e in log:
+                    a = e.get("action")
+                    if a == "initialization":
+                        pending = 0
+                    elif a == "return_to_gacha":
+                        pending = int(bool(e.get("c_star_changed")))
+                    elif a == "resume_right":
+                        pending = 0
+                    elif a == "seed_selection_choice":
+                        used, pending = used + pending, 0
+                print(f"     持ち帰りで c* が置き換わった回数: {n}（うち、左で選んで右へ進んだもの {used}）")
             else:
                 print("     持ち帰りで c* が置き換わった回数: 不明（旧版のログ。"
                       "summarize_study_logs.py が履歴から復元する）")
+        # study_v15：左に戻っても右は残る。左で選ばずに出し直した回数・右を続けた回数
+        redraws = sum(1 for e in rets if e.get("redraw"))
+        resumes = [e for e in log if e.get("action") == "resume_right"]
+        if redraws or resumes:
+            print(f"     左で選ばずに左を出し直した回数: {redraws}／左で選ばずに右を続けた回数: {len(resumes)}")
+        if meta.get("selection_feedback") is False and any(e.get("anchor_replaced") for e in resumes):
+            say(NG, "選択非反映の指定なのに、右を続けたときの記録で c* が置き換わっている")
 
     # ── 4. 選んだ音の履歴 ──────────────────────────────────────────
     adds = [e for e in log if e.get("action") == "history_add"]
@@ -217,7 +236,7 @@ def main() -> int:
     ui = str(meta.get("ui") or "")
     picked_at_select = ui.startswith("study_v") and ui[7:].isdigit() and int(ui[7:]) >= 14
     if n_sel and picked_at_select:
-        print(f"     選択 {n_sel} 回（次の候補・右へ・左に戻る）／選んだ時点で履歴に入れて残っている {n_auto} 件")
+        print(f"     選択 {n_sel} 回（次の候補・右へ・初期値の引き直し）／選んだ時点で履歴に入れて残っている {n_auto} 件")
     elif n_sel:
         mark = OK if n_auto <= n_sel else NG
         say(mark, f"選択 {n_sel} 回 → 自動で履歴に入った {n_auto} 件"

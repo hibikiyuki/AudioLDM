@@ -1388,6 +1388,25 @@ class AudioLDM_IEC:
             regen_end=regen_end if regen_end is not None else 1.0,
         )
 
+    # 右（第2段階）の状態のうち、ガチャへ戻ると書き換わるもの（2026-12-10、study_v15）。
+    # ガチャ（initialize_population_seed_selection）は、右で共有している x_T・乱数列・持ち帰りの記録を
+    # 書き換える。右の個体群（population）と c*（_conditioning_c_base・_conditioning_c_start）には触れない
+    STAGE2_STATE_KEYS = ("_rng", "_x_T_seed", "_conditioning_x_T", "_anchor_evolved", "_anchor_returns",
+                         "_anchor_follows", "_anchor_replaced", "_last_return_c_star_changed")
+
+    def snapshot_stage2(self) -> Dict:
+        """ガチャへ戻る直前の右の状態の控え。左で選ばずに右を続けるとき restore_stage2 で戻す。
+
+        控えないと、戻った後に右で次の世代を作ると、共有の x_T が None（ガチャが消す）のまま進み、
+        持ち帰りの記録（c* を置き換えたか）も、実際には置き換えていないのに置き換えたことになる。"""
+        import copy
+        return {k: copy.deepcopy(getattr(self, k)) for k in self.STAGE2_STATE_KEYS if hasattr(self, k)}
+
+    def restore_stage2(self, snapshot: Dict) -> None:
+        """snapshot_stage2 の控えに戻す。左の候補（_seed_selection_*）はそのまま残る。"""
+        for k, v in snapshot.items():
+            setattr(self, k, v)
+
     def start_variation_gacha_from_candidate(
         self,
         index: int,

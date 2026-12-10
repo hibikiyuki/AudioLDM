@@ -93,7 +93,22 @@ from audioldm.stage_follow import FOLLOW_HEAD
 #   波形を押すと、その位置から鳴る（study_v8 の「枠のどこを押しても再生」は、波形の上だけ外す）
 #   （12-09 自己試行、参加者に出す前なので版は据え置き）P・N：右で続けて押した回数が下限に届いたその回に、
 #   「← 左に戻る」（初回は「これに決める」も）が使えるようになったことを状況欄に添える。届いた後は毎回は言わない
-UI_VERSION = "study_v14"
+# study_v15（2026-12-10、本人の自己試行の指摘）：P・N 共通。「← 左に戻る」で右の候補を消さない。
+#   v14 までは戻ると右を片づけたので、戻った先の左の 6 個に気に入る音がないと、その曲調を保ったまま出し直す手段が
+#   なかった（「候補を出す」は最初からのやり直し）。戻る操作が実質 1 回きりの賭けになっていた。
+#   v15 では、戻った後も右の候補と選択が残り、(1) 左で選んで右へ進む（従来どおり）、(2) 左で選ばずに右で続ける
+#   （次の候補を出す。戻る直前の右の状態から。IECInterface.resume_stage2）、(3) もう一度戻って左を出し直す、ができる。
+#   右で続けて押した回数は、戻っても数え直さない（右へ進んだときだけ数え直す。下限の規則は v11 と同じ）。
+#   使っている側は画面が印で伝える（phase_html。右に候補があっても、左に戻ったら左を明るくする）
+#   あわせて、見出しとボタンの言葉を、生成モデルの何を固定し何を変えるかで言う（c を「条件」、x_T を「初期値」と呼ぶ）。
+#   「① 出発点を選ぶ」→「① 音を1つ選ぶ」、「この音で右へ →」→「この音で探す →」、
+#   「② 選んで次へ」→「② 初期値はそのまま、条件を変えて探す」、「← 左に戻る」→「← 初期値を引き直す」。
+#   v14 までの手引きは「左に戻る」を「曲調は近いまま、音色や響きが変わる」と聞こえ方で説明していた。x_T を変えても
+#   曲調は動き、N では戻った先の左が出発点の条件で出るので、この説明は P と N の両方では成り立たなかった。
+#   どの条件で初期値を引き直すかは言わない（P は右で選んだ音の条件、N は出発点の条件）。
+#   「乱数」は使わない（x_T のシードとも、右の変異・交叉・注入が使う乱数とも読める）。「出発点」は画面では使わない
+#   （「初期値」と同じく「はじまり」を指し、探索のはじまりと 1 つの音の生成のはじまりの違いが伝わらない）
+UI_VERSION = "study_v15"
 TEXT_HINTS_PATH = Path(__file__).with_name("study_text_hints.json")
 
 # 右で続けて「次の候補を出す」を押す回数の下限（P・N 共通。2026-12-01 ゼミ(10)の指示）
@@ -122,30 +137,47 @@ def _noop_progress(*_args, **_kwargs) -> None:
 # 画面の文言（P と N で共通。条件で変えてはいけない）
 # ======================================================================
 # 画面の説明文は教示（local/ユーザスタディ_教示_草案.md §3）で読み上げ、画面には「今やること」の1行だけを出す
+#
+# 見出しとボタンの言葉（study_v15）。c を「条件」、x_T を「初期値」と呼び、何を固定して何を変えるかで言う。
+# 3 つのボタンが出す 6 個は、P でも N でも次のとおり（どの条件・初期値かは言わない。N では選択が返らないため）。
+#   候補を出す        ：条件も初期値も、それぞれ違う
+#   次の候補を出す    ：初期値は同じで、条件がそれぞれ違う
+#   ← 初期値を引き直す：条件は同じで、初期値がそれぞれ違う
+# 状況欄の文（MSG）はボタンの名前を「」で引く。名前を変えたら MSG も直す（test_study_ui [14] が突き合わせる）
+LEFT_TITLE = "① 音を1つ選ぶ"
+RIGHT_TITLE = "② 初期値はそのまま、条件を変えて探す"
+GEN_LABEL = "候補を出す"
+START_LABEL = "この音で探す →"
+NEXT_LABEL = "次の候補を出す"
+BACK_LABEL = "← 初期値を引き直す"
+
 MSG = {
     "left_ready": "「候補を出す」を押してください。",
-    "left_shown": "左に候補を{n}個出しました。聴いて、気に入った音を1つ選び、「この音で右へ」を押してください。"
-                  "ピンとくる音がなければ、「候補を出す」でもう一度出し直せます。",
+    "left_shown": "左に候補を{n}個出しました。聴いて、気に入った音を1つ選び、「この音で探す」を押してください。"
+                  "気に入る音がなければ、「候補を出す」でもう一度出し直せます。",
     "left_need_one": "左で音を1つ選んでから押してください。",
     "left_none": "先に「候補を出す」を押してください。",
     # 右で探している間に左の音を選ぼうとした（左の候補は薄く残っているが、そこから右へは進み直せない）
     "left_not_now": "いまは右で探しています。左からやり直すときは、左の「候補を出す」を押してください。",
     "right_shown": "右に{n}個出しました。気に入った音を選んで（いくつでも）、「次の候補を出す」を押してください。",
     # 右で続けて押す回数の下限に届くまで、右に出すたびに後ろへ足す
-    "right_steps_left": "あと{k}回押すと、「← 左に戻る」が使えるようになります。",
-    "right_steps_left_first": "あと{k}回押すと、「← 左に戻る」と「これに決める」が使えるようになります。",
+    "right_steps_left": "あと{k}回押すと、「← 初期値を引き直す」が使えるようになります。",
+    "right_steps_left_first": "あと{k}回押すと、「← 初期値を引き直す」と「これに決める」が使えるようになります。",
     # 下限に届いたその回だけ添える（12-09。届いたことに気づけるように）
-    "right_steps_done": "「← 左に戻る」が使えるようになりました。",
-    "right_steps_done_first": "「← 左に戻る」と「これに決める」が使えるようになりました。",
-    "back_too_early": "左に戻るには、右で「次の候補を出す」をあと{k}回押してください。",
+    "right_steps_done": "「← 初期値を引き直す」が使えるようになりました。",
+    "right_steps_done_first": "「← 初期値を引き直す」と「これに決める」が使えるようになりました。",
+    "back_too_early": "初期値を引き直すには、右で「次の候補を出す」をあと{k}回押してください。",
     "decide_before_steps": "まだ決められません。右で「次の候補を出す」を続けて{m}回押すまで探してください。",
     "right_need_some": "右で気に入った音を1つ以上選んでから押してください。",
-    # 「← 左に戻る」は、右で選んでいる音が 1 つのときだけ（0 個・2 個以上のとき）
-    "right_need_one": "「← 左に戻る」は、右で音を1つだけ選んでいるときに使えます。",
-    "right_none": "先に左で音を選び、「この音で右へ」を押してください。",
-    "back_shown": "左に新しい候補を{n}個出しました。気に入った音を1つ選び、「この音で右へ」を押してください。",
+    # 「← 初期値を引き直す」は、右で選んでいる音が 1 つのときだけ（0 個・2 個以上のとき）
+    "right_need_one": "「← 初期値を引き直す」は、右で音を1つだけ選んでいるときに使えます。",
+    "right_none": "先に左で音を選び、「この音で探す」を押してください。",
+    # study_v15：右の候補は残る。右で続ける・左を出し直す、もできることを添える。
+    # どの条件で引き直したかは言わない（P は右で選んだ音の条件、N は出発点の条件）
+    "back_shown": "左に、初期値を引き直した候補を{n}個出しました。気に入った音を1つ選び、「この音で探す」を押してください。"
+                  "右の候補も残っています。右で続けることも、もう一度「← 初期値を引き直す」を押して左を出し直すこともできます。",
     # 選ぶたびに出す（次に何を押せばよいか・取り消し方）。選んだ音は、その時点で「残した音」に入る（study_v14）
-    "left_picked": "左の {no} を選びました（「残した音」に入りました）。よければ「この音で右へ」を押してください。"
+    "left_picked": "左の {no} を選びました（「残した音」に入りました）。よければ「この音で探す」を押してください。"
                    "ほかの音を押すと選び直せます。",
     "right_picked": "右の {nos} を選んでいます（選んだ音は「残した音」に入ります。もう一度押すと取り消せます）。"
                     "「次の候補を出す」で次へ進みます。",
@@ -236,10 +268,11 @@ def _failed(message: str) -> bool:
 class StudyController:
     """実験用画面の操作（Gradio に依存しない）。
 
-    状態は phase で持つ。左（出発点を選ぶ）と右（選んで次へ）は同時には動かさない。
-    左で候補を出し直したり、右から左へ戻ったりすると、右の候補は片づける。
-    片づけないと、古い右の候補で「次の候補を出す」が押せてしまい、どの出発点から
-    生まれた音か分かりにくくなる。
+    状態は phase（いま使っている側）で持つ。左で候補を出し直す（やり直し）と、右の候補は片づける。
+    study_v15 から、右から左へ戻っても右の候補は残す（phase は "left"）。左で選んで右へ進めば右は
+    入れ替わり、左で選ばずに右を続ける（次の候補を出す）か、もう一度戻る（左の出し直し）こともできる。
+    右を続けた後（phase "right"）は、残っている左の候補からは右へ進めない（どの出発点から生まれた
+    音か分かりにくくなるため。左からやり直すときは「候補を出す」）。
     """
 
     def __init__(self, interface: IECInterface, n_candidates: int, min_search_seconds: float = 0.0,
@@ -247,7 +280,7 @@ class StudyController:
         self.itf = interface
         self.n_candidates = int(n_candidates)
         # 右で続けて「次の候補を出す」を押す回数の下限。右へ進むたびに数え直す。
-        # 下限に届くまで「← 左に戻る」を押せない。届いた区間が一度もない間は決められない（P・N）
+        # 下限に届くまで「← 初期値を引き直す」を押せない。届いた区間が一度もない間は決められない（P・N）
         self.min_right_steps = max(0, int(min_right_steps))
         self.run_steps = 0
         self.steps_reached = self.min_right_steps == 0
@@ -262,7 +295,7 @@ class StudyController:
         self.text_first_pick: Optional[Dict] = None
         self._rng = random.Random()
         # 「残した音」に入れた音のうち、まだ取り消せるもの：(側, 枠) → 履歴の key。
-        # 候補が入れ替わったら（次の候補・右へ・左に戻る・出し直し・T の生成）空にする（_commit）
+        # 候補が入れ替わったら（次の候補・右へ・初期値の引き直し・出し直し・T の生成）空にする（_commit）
         self.pending: Dict[Tuple[str, int], str] = {}
         self.left_pick: Optional[int] = None      # 左でいま選んでいる枠
         # 「残した音」の一覧で選ばれている音（画面の一覧と同じ値。「これに決める」を使えるかの判定に使う）
@@ -275,7 +308,7 @@ class StudyController:
         self.text_paths: List[str] = []
         self.translation_note = ""
         # 今の出発点から右へ進んだか。進んだ後の「候補を出す」は最初からのやり直しになるので、
-        # 画面で一度確かめる（うっかり押して探索を失うのを防ぐ）。「← 左に戻る」では切れない
+        # 画面で一度確かめる（うっかり押して探索を失うのを防ぐ）。「← 初期値を引き直す」では切れない
         self.line_started = False
         self.decided = False
         # 右の最初の6個を並べ替える。並べ替えないと、左で選んだ音が必ず1番目に来て、
@@ -294,7 +327,7 @@ class StudyController:
             meta["limit_seconds"] = self.limit_seconds
             meta["min_right_steps"] = self.min_right_steps
 
-    # ---------------- 左：出発点を選ぶ ----------------
+    # ---------------- 左：音を1つ選ぶ（LEFT_TITLE） ----------------
     def generate_left(self) -> str:
         self._mark_start()
         paths, msg, _seed = self.itf.run_seed_selection(
@@ -345,12 +378,13 @@ class StudyController:
         self.run_steps = 0
         return self._right_msg(len(paths))
 
-    # ---------------- 右：選んで次へ ----------------
+    # ---------------- 右：初期値はそのまま、条件を変えて探す（RIGHT_TITLE） ----------------
     def toggle_right(self, index: int, selected: Optional[List[int]]) -> Tuple[List[int], str]:
         """右の「選ぶ」（押すたびに選ぶ・取り消す）。選んだ時点で「残した音」に入れ、取り消したら外す（study_v14）。
         返り値：選んでいる枠（並べた後）と状況欄の文。"""
         s = set(selected or [])
-        if self.phase != "right" or not (0 <= index < len(self.right_paths)):
+        # 左に戻った後も、右の候補が残っていれば選べる（study_v15）
+        if not (0 <= index < len(self.right_paths)):
             return sorted(s), _err("right_none")
         if index in s:
             s.discard(index)
@@ -364,10 +398,13 @@ class StudyController:
         return nos, MSG["right_picked"].format(nos="・".join(str(j + 1) for j in nos))
 
     def next_right(self, selected: List[int]) -> str:
-        if self.phase != "right":
+        if not self.right_paths:
             return _err("right_none")
         if not selected:
             return _err("right_need_some")
+        if self.phase == "left":
+            # 左に戻った後、左で選ばずに右を続ける（study_v15）。戻る前の右の状態に戻してから次を作る
+            self.itf.resume_stage2()
         paths, _info, msg, _conv = self.itf.evolve_generation(
             sorted(selected), 0.0, 0.0, STUDY_EVOLVE["elite"],
             fresh_count=0, crossover_mode="z0", sdedit_strength=0.0,
@@ -379,7 +416,7 @@ class StudyController:
         if _failed(msg) or not paths:
             return _err("error")
         self._commit()
-        self.right_paths = list(paths)
+        self.right_paths, self.phase = list(paths), "right"
         first = not self.steps_reached
         self.run_steps += 1
         if self.run_steps >= self.min_right_steps:
@@ -391,8 +428,9 @@ class StudyController:
         return max(0, self.min_right_steps - self.run_steps)
 
     def can_back_left(self) -> bool:
-        """「← 左に戻る」を押せるか（右にいて、続けて押した回数が下限に届いている）。"""
-        return self.phase == "right" and self.steps_to_go() == 0
+        """「← 初期値を引き直す」を押せるか（右に候補があり、続けて押した回数が下限に届いている）。
+        左に戻った後も押せる（左の出し直し。study_v15）。戻っても回数は数え直さない（右へ進んだときだけ）。"""
+        return bool(self.right_paths) and self.steps_to_go() == 0
 
     def _right_msg(self, n: int, just_reached: bool = False, first: bool = False) -> str:
         msg = MSG["right_shown"].format(n=n)
@@ -405,7 +443,10 @@ class StudyController:
         return msg
 
     def back_left(self, selected: List[int]) -> str:
-        if self.phase != "right":
+        """「← 初期値を引き直す」（左に戻る）。右の候補は残す（study_v15。v14 までは片づけていたので、戻った先の左に
+        気に入る音がないと、同じ条件のまま初期値を引き直す手段がなかった）。左に戻った後にもう一度押すと、
+        同じように左を出し直す（戻る前の右の状態から。IECInterface.return_to_gacha）。"""
+        if not self.right_paths:
             return _err("right_none")
         if self.steps_to_go() > 0:
             # 画面ではボタンをグレーにしてあり、押されたらここで断って理由を出す（届いた回数をログに残す）
@@ -419,8 +460,7 @@ class StudyController:
         if _failed(msg) or not paths:
             return _err("error")
         self._commit()
-        self.left_paths, self.right_paths, self.phase = list(paths), [], "left"
-        self.run_steps = 0
+        self.left_paths, self.phase = list(paths), "left"
         return MSG["back_shown"].format(n=len(paths))
 
     # ---------------- T：書いて生成 ----------------
@@ -559,7 +599,7 @@ class StudyController:
         return self.phase == "left" and self.left_pick is not None
 
     def next_ready(self, selected: Optional[List[int]]) -> bool:
-        return self.phase == "right" and bool(selected)
+        return bool(self.right_paths) and bool(selected)
 
     def back_ready(self, selected: Optional[List[int]]) -> bool:
         return self.can_back_left() and len(selected or []) == 1
@@ -762,6 +802,8 @@ button.btn-off, button.btn-off:hover {
 .grid3x { display: grid !important; gap: 6px !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
 /* 使っていない側（左右）を薄くする。押せなくはしない（やり直しは左の「候補を出す」から） */
 .panel-left, .panel-right { transition: opacity .2s; }
+/* いま使っている側の印（study_v15）。見せない */
+.phase-mark { display: none !important; }
 body[data-study-active="right"] .panel-left, body[data-study-active="left"] .panel-right { opacity: .45; }
 body[data-study-active="right"] .panel-left:hover, body[data-study-active="left"] .panel-right:hover { opacity: .8; }
 .history-col { border: 1px solid var(--border-color-primary) !important; border-radius: 8px !important; padding: 10px !important; }
@@ -851,10 +893,13 @@ PLAY_HEAD = """
       const on = shown(c) && isPlaying(playBtn(c));
       if ((c.dataset.playing === '1') !== on) c.dataset.playing = on ? '1' : '';
     });
-    // 右に候補が出ていれば右、確認（やり直すか）が出ている間と右が空のときは左
+    // いま使っている側は画面が印（.study-phase）で伝える（study_v15：左に戻っても右の候補が残るため）。
+    // 確認（やり直すか）が出ている間は左。印がなければ、右に候補が出ていれば右
     const right = [...document.querySelectorAll('.panel-right .cell')].some(shown);
     const confirm = [...document.querySelectorAll('.confirm-box')].some(shown);
-    const act = right && !confirm ? 'right' : 'left';
+    const mark = document.querySelector('.study-phase');
+    const phase = mark ? mark.dataset.phase : '';
+    const act = confirm ? 'left' : (phase === 'left' || phase === 'right') ? phase : (right ? 'right' : 'left');
     if (document.body.dataset.studyActive !== act) document.body.dataset.studyActive = act;
   }, 200);
 })();
@@ -964,6 +1009,14 @@ def clock_html(ctrl: "StudyController") -> str:
     s = max(0.0, (datetime.now() - ctrl.started_at).total_seconds())
     return (f'<div class="study-clock" data-elapsed="{s:.1f}" data-limit="{limit}">'
             f'経過時間 {int(s) // 60}:{int(s) % 60:02d}</div>')
+
+
+def phase_html(ctrl: "StudyController") -> str:
+    """いま使っている側（左・右）の印（study_v15）。画面には出さない。
+
+    v14 までは、右に候補が出ていれば右を使っているとブラウザが判断していた。v15 から左に戻っても
+    右の候補が残るので、どちらを使っているかを画面から伝える。"""
+    return f'<div class="study-phase" data-phase="{ctrl.phase or "left"}"></div>'
 
 
 def _header(ctrl: "StudyController", method_label: Optional[str], task_keyword: Optional[str],
@@ -1116,8 +1169,8 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
 
         with gr.Row(equal_height=False):
             with gr.Column(scale=5, min_width=420, elem_classes=["panel", "panel-left"]):
-                gr.Markdown("### ① 出発点を選ぶ", elem_classes=["panel-title"])
-                gen_btn = gr.Button("候補を出す", variant="primary")
+                gr.Markdown(f"### {LEFT_TITLE}", elem_classes=["panel-title"])
+                gen_btn = gr.Button(GEN_LABEL, variant="primary")
                 # 右へ進んだ後に押したときだけ出す確認（うっかり押して探索を失わないように）
                 with gr.Group(visible=False, elem_classes=["confirm-box"]) as confirm_box:
                     gr.Markdown(CONFIRM_TEXT, elem_classes=["confirm-text"])
@@ -1125,16 +1178,16 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
                         no_btn = gr.Button(CONFIRM_NO, variant="primary", size="sm")
                         yes_btn = gr.Button(CONFIRM_YES, size="sm", elem_classes=["reset-btn"])
                 l_cells, l_audios, l_btns, l_nos = _cells(K, LEFT_PICK)
-                start_btn = gr.Button("この音で右へ →", variant="primary", elem_classes=[BTN_OFF])
+                start_btn = gr.Button(START_LABEL, variant="primary", elem_classes=[BTN_OFF])
 
             with gr.Column(scale=5, min_width=420, elem_classes=["panel", "panel-right"]):
-                gr.Markdown("### ② 選んで次へ", elem_classes=["panel-title"])
+                gr.Markdown(f"### {RIGHT_TITLE}", elem_classes=["panel-title"])
                 r_cells, r_audios, r_btns, r_nos = _cells(POP, RIGHT_PICK)
                 with gr.Row():
-                    next_btn = gr.Button("次の候補を出す", variant="primary", scale=2, elem_classes=[BTN_OFF])
+                    next_btn = gr.Button(NEXT_LABEL, variant="primary", scale=2, elem_classes=[BTN_OFF])
                     # 使えない間（右で 2 回進める前・右で選んでいる音が 1 つでないとき）はグレー。
                     # 押されたら状況欄に理由を出す（study_v11〜v13 は押せなくしていた）
-                    back_btn = gr.Button("← 左に戻る", scale=1, elem_classes=[BTN_OFF])
+                    back_btn = gr.Button(BACK_LABEL, scale=1, elem_classes=[BTN_OFF])
 
             history_radio, preview, decide_btn = _history_area()
         _ticker(ctrl, decide_btn, text_mode=False)
@@ -1142,49 +1195,61 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
         # ---------- 描画 ----------
         shown_paths = {"left": [], "right": []}   # 前に描いた候補（入れ替わった側だけ「聴いた」を外す）
 
-        def _grid(side, paths, n, pick_label, usable):
+        def _grid(side, paths, n, pick_label, usable, picked=(), picked_label=None):
+            """候補の枠を描き直す。候補が変わっていない側は、音と「聴いた」をそのまま残す
+            （左に戻っても右は残る。study_v15）。picked の枠は「選んだ」の見た目にする。"""
             changed = list(paths) != shown_paths[side]
             shown_paths[side] = list(paths)
             cells, audios, btns, nos = [], [], [], []
             for j in range(n):
                 show = j < len(paths)
                 cells.append(gr.update(visible=show))
-                audios.append(gr.update(value=paths[j] if show else None))
-                btns.append(gr.update(value=pick_label, variant="secondary",
+                audios.append(gr.update(value=paths[j] if show else None) if changed else gr.update())
+                on = j in picked
+                btns.append(gr.update(value=picked_label if on else pick_label,
+                                      variant="primary" if on else "secondary",
                                       elem_classes=[] if usable else [BTN_OFF]))
                 nos.append(gr.update(value=cell_no_text(j)) if changed else gr.update())
             return cells, audios, btns, nos
 
         # 操作のたびに描き直すボタン（使えるか）と、経過時間・一覧
         BTNS = [start_btn, next_btn, back_btn, decide_btn]
+        # いま使っている側の印（見えない。PLAY_HEAD が読んで、使っていない側を薄くし、数字キーの側を決める）
+        phase_mark = gr.HTML(phase_html(ctrl), elem_classes=["phase-mark"])
         ALL = (l_cells + l_audios + l_btns + l_nos + r_cells + r_audios + r_btns + r_nos
-               + BTNS + [left_sel, right_sel, status, history_radio, preview, confirm_box, clock])
+               + BTNS + [left_sel, right_sel, status, history_radio, preview, confirm_box, clock, phase_mark])
 
         def buttons(sel=None):
             return [_btn(ctrl.start_ready()), _btn(ctrl.next_ready(sel)), _btn(ctrl.back_ready(sel)),
                     _btn(ctrl.decide_ready(text_mode=False))]
 
-        def render(msg, ask=False):
+        def render(msg, ask=False, rsel=()):
+            """rsel：右の候補が残るとき（左に戻ったとき）に、選んだままにしておく右の枠。"""
+            rsel = sorted(j for j in rsel if 0 <= j < len(ctrl.right_paths))
             lc, la, lb, ln = _grid("left", ctrl.left_paths, K, LEFT_PICK, ctrl.phase == "left")
-            rc, ra, rb, rn = _grid("right", ctrl.right_paths, POP, RIGHT_PICK, ctrl.phase == "right")
+            rc, ra, rb, rn = _grid("right", ctrl.right_paths, POP, RIGHT_PICK, bool(ctrl.right_paths),
+                                   picked=rsel, picked_label=RIGHT_PICKED)
             hist, prev = _list_outputs(ctrl)
-            return (lc + la + lb + ln + rc + ra + rb + rn + buttons([])
-                    + [-1, [], _status(msg), hist, prev, gr.update(visible=ask), clock_html(ctrl)])
+            return (lc + la + lb + ln + rc + ra + rb + rn + buttons(rsel)
+                    + [-1, rsel, _status(msg), hist, prev, gr.update(visible=ask), clock_html(ctrl),
+                       phase_html(ctrl)])
 
         def keep(msg, ask=False):
             """入力が足りないとき：候補と選択はそのまま、文だけ出す（確認は閉じる）。"""
-            n = len(ALL) - 5
+            n = len(ALL) - 6
             return [gr.update()] * n + [_status(msg), gr.update(), gr.update(), gr.update(visible=ask),
-                                        gr.update()]
+                                        gr.update(), gr.update()]
 
-        def act(fn, needs_change):
+        def act(fn, needs_change, keep_right_sel=False):
+            """keep_right_sel：右の候補が変わらなければ、右の選択をそのまま残す（「← 初期値を引き直す」。study_v15）。"""
             def _run(*args):
                 before = (ctrl.phase, tuple(ctrl.left_paths), tuple(ctrl.right_paths))
                 msg = fn(*args)
                 after = (ctrl.phase, tuple(ctrl.left_paths), tuple(ctrl.right_paths))
                 if needs_change and before == after:
                     return keep(msg)
-                return render(msg)
+                rsel = (args[0] or []) if keep_right_sel and before[2] == after[2] else ()
+                return render(msg, rsel=rsel)
             return _run
 
         def on_gen():
@@ -1210,7 +1275,8 @@ def build_two_axis_blocks(ctrl: StudyController, population_size: int,
                     act(lambda s: ctrl.start_right(s if s is not None and s >= 0 else None), True),
                     [left_sel], ALL)
         _busy_click(next_btn.click, act(lambda s: ctrl.next_right(s or []), True), [right_sel], ALL)
-        _busy_click(back_btn.click, act(lambda s: ctrl.back_left(s or []), True), [right_sel], ALL)
+        _busy_click(back_btn.click, act(lambda s: ctrl.back_left(s or []), True, keep_right_sel=True),
+                    [right_sel], ALL)
 
         # ---------- 選ぶ（左は1つ、右はいくつでも）。選んだ時点で「残した音」に入る（study_v14） ----------
         # 選ぶたびに、次に押すものを状況欄に出し、一覧でその音を選んだ状態にする。ボタンが使えるかも描き直す
@@ -1384,7 +1450,7 @@ def create_study_interface(
     """実験用の画面を作る。
 
     mode: "two_axis"（P・N。N は selection_feedback=False で起動する）/ "text_baseline"（T）
-    n_candidates: 左（出発点を選ぶ）の候補数。既定は population_size。
+    n_candidates: 左（音を1つ選ぶ）の候補数。既定は population_size。
     interface: テスト用。渡さなければ interface_kwargs から IECInterface を作る。
     min_search_seconds: 最低時間（秒）。最初の操作からこの時間までは「これに決める」を受け付けない。
     limit_seconds: 上限（秒）。最初の操作からこの時間を過ぎたら、画面の下に知らせを出す（打ち切りはしない）。

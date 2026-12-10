@@ -88,7 +88,7 @@ def main():
                              "方法どうしが独立していることの一文も出す（練習では渡さない）")
     parser.add_argument("--min_right_steps", type=int, default=2,
                         help="実験用画面（P・N）で、右へ進むたびに続けて「次の候補を出す」を押す回数の\n"
-                             "下限 (既定: 2)。届くまで「← 左に戻る」を押せず、届いた区間が一度もない間は\n"
+                             "下限 (既定: 2)。届くまで「← 初期値を引き直す」を押せず、届いた区間が一度もない間は\n"
                              "決められない。0 で制限なし")
     parser.add_argument("--port", type=int, default=8080,
                         help="サーバーポート番号 (デフォルト: 8080)")
@@ -146,7 +146,7 @@ def main():
                              "demo:  オープンキャンパス用のデモ画面（iec_demo_gradio.py）\n"
                              "auto:  --condition を指定したら study、しなければ demo")
     parser.add_argument("--n_candidates", type=int, default=None,
-                        help="実験用画面の左（出発点を選ぶ）の候補数。既定は --population_size。\n"
+                        help="実験用画面の左（音を1つ選ぶ）の候補数。既定は --population_size。\n"
                              "参加者は変えられない（2026-11-15 のシミュレーションで 6 を採用）")
     args = parser.parse_args()
     ui = args.ui if args.ui != "auto" else ("study" if args.condition else "demo")

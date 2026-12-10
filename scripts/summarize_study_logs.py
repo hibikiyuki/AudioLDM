@@ -36,17 +36,22 @@
     n_init_before_right   最初に右へ進むまでに「候補を出す」を押した回数（1 なら引き直しなし）
     n_restart             右へ進んだ後に「候補を出す」を押した回数（＝やり直し。左に戻った後を含む）
     final_lineage_init    最終音が、何回目の「候補を出す」から始まった系統か
-                          （「← 左に戻る」は系統を切らない。最終音が提示された時点より前の、
+                          （「← 初期値を引き直す」（v14 まで「← 左に戻る」）は系統を切らない。最終音が提示された時点より前の、
                           最後の「候補を出す」を数える）
     final_from_first_line 最終音が、最初に右へ進んだ系統のままか
                           （final_lineage_init == n_init_before_right。やり直さずに決めた）
     n_restart_cancel      右へ進んだ後に「候補を出す」を押し、確認で「やめる」を選んだ回数
                           （うっかり押した回数の目安。2026-11-16 以降の実験用画面のみ）
     right_run_evolves     右へ進むたびに、続けて「次の候補を出す」を押した回数（例 "2+3"。
-                          「この音で右へ」から、左に戻る・やり直す・決めるまでを 1 区間とする）
+                          「この音で探す」（v14 まで「この音で右へ」）から、次に右へ進む・やり直す・決めるまでを 1 区間とする。
+                          study_v15 から、左に戻っても右は残り、左で選ばずに右を続けられるので、
+                          「← 初期値を引き直す」では区間を切らない。v14 までのログは、戻った後に必ず
+                          「この音で右へ」か「候補を出す」が来るので、値は前と同じ）
     max_run_evolve        right_run_evolves の最大（study_v11 以降は 2 以上になるはず）
-    n_back_too_early      下限に届く前に「← 左に戻る」を押そうとした回数（study_v11 以降。画面では押せない）
+    n_back_too_early      下限に届く前に「← 初期値を引き直す」（v14 まで「← 左に戻る」）を押そうとした回数（study_v11 以降。画面では押せない）
     n_decide_before_steps 下限に届いた区間がないうちに「これに決める」を押した回数（study_v11 以降）
+    n_redraw_left         左に戻った後、左で選ばずにもう一度「← 初期値を引き直す」を押した回数（左の出し直し。study_v15 以降）
+    n_resume_right        左に戻った後、左で選ばずに右で「次の候補を出す」を押した回数（study_v15 以降）
 
 ■ 再生（2026-11-16 以降の実験用画面のみ。それより前のログは空欄）
     n_play          再生を始めた回数（一時停止からの再開も1回）。残した音の試聴は含まない
@@ -97,6 +102,7 @@ COLUMNS = [
     "n_init_before_right", "n_restart", "n_restart_cancel", "final_lineage_init",
     "final_from_first_line",
     "right_run_evolves", "max_run_evolve", "n_back_too_early", "n_decide_before_steps",
+    "n_redraw_left", "n_resume_right",
     "n_play", "n_played_unique", "played_ratio", "n_play_complete", "n_play_history",
     "n_hint_click", "n_hint_words",
     "first_audio", "final_audio", "final_is_first", "first_audio_overwritten", "warnings",
@@ -191,24 +197,31 @@ def returns_replacing(log: list[dict], until: int) -> int:
     新しいログは return_to_gacha の c_star_changed を使う。古いログは、持ち帰った音
     （直前の history_add reason=returned、重複で無ければ）の出自が出発点以外なら置き換わった
     とみなす。持ち帰った音が履歴に重複して入らなかった場合は判定できないので数えない。
+
+    study_v15 から、左に戻っても左で選ばずに右を続けられる（resume_right）。そのときの持ち帰りは
+    右に使われていないので数えない。左で選ばずにもう一度戻った（redraw）ときは、後の持ち帰りだけを数える。
+    v14 までのログは、戻った後に必ず右へ進むか・やり直すか・決めるので、値は前と同じ。
     """
-    n = 0
+    n, pending = 0, 0
     for i, e in enumerate(log[:until]):
         a = e.get("action")
         if a == "initialization":
-            n = 0
+            n, pending = 0, 0
+        elif a == "seed_selection_choice":
+            n, pending = n + pending, 0
+        elif a == "resume_right":
+            pending = 0
         elif a == "return_to_gacha":
             if "c_star_changed" in e:
-                n += bool(e["c_star_changed"])
+                pending = int(bool(e["c_star_changed"]))
                 continue
             prov = e.get("source_provenance")
             if prov is None:
                 prev = log[i - 1] if i > 0 else {}
                 if prev.get("action") == "history_add" and prev.get("reason") == "returned":
                     prov = prev.get("provenance") or {}
-            if prov and prov.get("origin") not in ("start_point", None):
-                n += 1
-    return n
+            pending = int(bool(prov and prov.get("origin") not in ("start_point", None)))
+    return n + pending
 
 
 def same_audio(a: str | None, b: str | None) -> bool:
@@ -254,7 +267,7 @@ def operation_flow(log: list[dict], disc_event: dict | None) -> dict:
             cur = 0
         elif act == "evolve" and cur is not None:
             cur += 1
-        elif cur is not None and (act in INIT_ACTIONS or act == "return_to_gacha" or act in FINAL_ACTIONS):
+        elif cur is not None and (act in INIT_ACTIONS or act in FINAL_ACTIONS):
             runs.append(cur)
             cur = None
     if cur is not None:
@@ -264,6 +277,8 @@ def operation_flow(log: list[dict], disc_event: dict | None) -> dict:
         "max_run_evolve": max(runs) if runs else None,
         "n_back_too_early": sum(1 for e in log if e.get("action") == "back_left_too_early"),
         "n_decide_before_steps": sum(1 for e in log if e.get("action") == "decide_before_steps"),
+        "n_redraw_left": sum(1 for e in log if e.get("action") == "return_to_gacha" and e.get("redraw")),
+        "n_resume_right": sum(1 for e in log if e.get("action") == "resume_right"),
         "n_init_before_right": before,
         "n_restart": restart,
         "n_restart_cancel": sum(1 for e in log if e.get("action") == "restart_confirm"
@@ -396,7 +411,7 @@ def summarize_session(sdir: Path) -> dict:
         **{k: flow.get(k) for k in ("n_init_before_right", "n_restart", "n_restart_cancel",
                                     "final_lineage_init", "final_from_first_line",
                                     "right_run_evolves", "max_run_evolve", "n_back_too_early",
-                                    "n_decide_before_steps")},
+                                    "n_decide_before_steps", "n_redraw_left", "n_resume_right")},
         **plays,
         **hint_counts,
         "first_audio": first_audio,
@@ -467,7 +482,7 @@ def write_markdown(path: Path, rows: list[dict], root: Path) -> None:
         L.append(f"| {c} | {med(r['n_init_before_right'] for r in rs)} | {med(r['n_restart'] for r in rs)} | "
                  f"{f'{sum(first)}/{len(first)}' if first else '―'} | {med(r['n_play'] for r in rs)} | "
                  f"{med(r['played_ratio'] for r in rs)} | {med(r['n_play_complete'] for r in rs)} |")
-    L += ["", "「最初の系統のまま決めた」は、最初に右へ進んだ出発点から（左に戻るのは含む）やり直さずに"
+    L += ["", "「最初の系統のまま決めた」は、最初に右へ進んだ出発点から（初期値の引き直しは含む）やり直さずに"
           "最終音に至ったセッションの数。再生は 2026-11-16 以降の実験用画面のみ。", "",
           "## 最終音の出どころ（P・N）", "",
           "| 条件 | A1 初回ガチャの音 | A2 選択の影響なし | B1 交叉・変異の子 | B2 動いた c* のまわり | 未確定 |",

@@ -6,7 +6,7 @@
   [2] 画面の文言に専門用語・手法名が出ない
   [3] P と N で、同じ操作をしたときの表示（状況欄・残した音の一覧）が完全に同じ
   [4] P と N の違いはログにだけ残る（持ち帰りで c* を変えたか、第2段階の設定）
-  [5] 左右の切り替え：左を出し直す／左へ戻ると、右の候補は片づく
+  [5] 左右の切り替え：左を出し直すと右は片づく。左へ戻っても右は残り、右を続けられる（study_v15）
   [6] T：生成・残す・決める がログに残る
 """
 
@@ -23,12 +23,16 @@ import gradio as gr
 sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from audioldm.study_ui import MSG, STUDY_EVOLVE, UI_VERSION, create_study_interface  # noqa: E402
+from audioldm.study_ui import (BACK_LABEL, GEN_LABEL, LEFT_TITLE, MSG, NEXT_LABEL, RIGHT_TITLE,  # noqa: E402
+                               START_LABEL, STUDY_EVOLVE, UI_VERSION, create_study_interface)
 from test_exp5_interaction_log import make_interface  # noqa: E402
 from test_iec_final_and_autosave import StubSystem  # noqa: E402
 
 FORBIDDEN = ["x_T", "CLAP", "IEC", "embedding", "世代", "ガチャ", "AudioLDM", "MusicLDM",
              "c*", "進化", "seed", "プロンプト", "個体", "注入", "エリート", "GA", "α"]
+# study_v15 で替えた名前と、画面で使わないと決めた言葉（「乱数」はシードや右の乱数とも読める、「ノイズ」は雑音と
+# 聞こえる、「出発点」は「初期値」と同じく「はじまり」を指す。反映・学習・もとに は P と N の違いを示唆する）
+WORDING_OLD = ["左に戻る", "この音で右へ", "出発点", "選んで次へ", "乱数", "ノイズ", "シード", "反映", "学習", "もとに"]
 NOT_ALLOWED_TYPES = (gr.Slider, gr.Accordion, gr.Dropdown, gr.Number, gr.Checkbox,
                      gr.CheckboxGroup, gr.File, gr.JSON, gr.Dataframe)
 
@@ -91,6 +95,26 @@ def main() -> int:
     hits = sorted({w for m in MSG.values() for w in FORBIDDEN if w in m})
     check("状況欄の文に専門用語がない", not hits, str(hits))
 
+    print("\n[2b] 見出しとボタンの言葉（study_v15：c を「条件」、x_T を「初期値」と呼ぶ）")
+    import re  # noqa: E402
+    for cond in ("P", "N"):
+        demo, _, _ = make(tempfile.mkdtemp(), cond)
+        blocks = list(demo.blocks.values())
+        md = [b.value for b in blocks if isinstance(b, gr.Markdown)]
+        buttons = [b.value for b in blocks if isinstance(b, gr.Button)]
+        check(f"{cond}: 見出しは「{LEFT_TITLE}」と「{RIGHT_TITLE}」",
+              f"### {LEFT_TITLE}" in md and f"### {RIGHT_TITLE}" in md, str([m for m in md if m.startswith("### ")]))
+        check(f"{cond}: ボタンは「{GEN_LABEL}」「{START_LABEL}」「{NEXT_LABEL}」「{BACK_LABEL}」",
+              all(n in buttons for n in (GEN_LABEL, START_LABEL, NEXT_LABEL, BACK_LABEL)), str(buttons))
+        old = sorted({w for t in texts_of(demo) for w in WORDING_OLD if w in t})
+        check(f"{cond}: 画面に前の名前・使わない言葉がない", not old, str(old))
+    old = sorted({w for m in MSG.values() for w in WORDING_OLD if w in m})
+    check("状況欄の文に前の名前・使わない言葉がない", not old, str(old))
+    quoted = sorted({q for m in MSG.values() for q in re.findall(r"「([^」]+)」", m)})
+    named = {GEN_LABEL, START_LABEL.rstrip(" →"), NEXT_LABEL, BACK_LABEL, "これに決める", "生成", "★ 残す", "残した音"}
+    check("状況欄が「」で引く名前は、画面にあるボタン・一覧の名前だけ", set(quoted) <= named,
+          str(sorted(set(quoted) - named)))
+
     print("\n[3] P と N で表示が同じ")
     runs = {}
     for cond in ("P", "N"):
@@ -132,11 +156,25 @@ def main() -> int:
         st.append(c.next_right(sel))
         st.append(c.back_left([0, 1]))          # 2つ選んで戻ろうとした
         sel = pick_right([], [4])               # 持ち帰る音（P のエリートは前の回の音そのもの）
-        st.append(c.back_left(sel))
-        right_after_back = list(c.right_paths)
-        st.append(c.toggle_right(0, [])[1])     # 右は片づいている
-        st.append(c.pick_left(5))
+        right_before_back = list(c.right_paths)
+        at = {"back": len(st)}
+        st.append(c.back_left(sel))             # 初期値を引き直す（左に戻る。study_v15：右は残る）
+        # 左の何回目か（テスト用の生成器はファイル名を候補群ごとに変えないので、回数で比べる）
+        right_after_back, left_after_back = list(c.right_paths), itf._gacha_round
+        at["redraw"] = len(st)
+        st.append(c.back_left(sel))             # 左で選ばずに、もう一度戻る（左の出し直し）
+        left_after_redraw = itf._gacha_round
+        at["pick_while_left"] = len(st)
+        sel = pick_right(sel, [0])              # 左に戻った後も右を選べる
+        at["resume"] = len(st)
+        st.append(c.next_right(sel))            # 左で選ばずに右を続ける
+        at["stale_left"] = len(st)
+        st.append(c.pick_left(5))               # 右を続けた後は、残っている左の候補からは進めない
         st.append(c.start_right(5))
+        sel = pick_right([], [2])
+        st.append(c.back_left(sel))             # 続けた回数は数え直していないので、すぐ戻れる
+        st.append(c.pick_left(5))
+        st.append(c.start_right(5))             # 左で選んで右へ（右が入れ替わる）
         sel = pick_right([], [2])
         st.append(c.next_right(sel))
         st.append(c.generate_left())            # 出し直し
@@ -145,8 +183,9 @@ def main() -> int:
         st.append(c.decide(None, text_mode=False))
         choices = c.history_choices()
         st.append(c.decide(choices[-1], text_mode=False))
-        runs[cond] = dict(status=st, history=choices, tmp=tmp, itf=itf, dup=dup,
-                          right_after_back=right_after_back)
+        runs[cond] = dict(status=st, history=choices, tmp=tmp, itf=itf, dup=dup, at=at,
+                          right_before_back=right_before_back, right_after_back=right_after_back,
+                          left_after_back=left_after_back, left_after_redraw=left_after_redraw)
     p, n = runs["P"], runs["N"]
     diff = [(i, a, b) for i, (a, b) in enumerate(zip(p["status"], n["status"])) if a != b]
     check("状況欄の文が全操作で同じ", not diff and len(p["status"]) == len(n["status"]), str(diff[:2]))
@@ -206,12 +245,62 @@ def main() -> int:
     fin = [e for e in logs["P"] if e["action"] == "iec_final"]
     check("決めた音が iec_final に残る", len(fin) == 1 and fin[0].get("final_audio_path"))
 
-    print("\n[5] 左右の切り替え")
-    check("左へ戻ると右の候補は片づく", p["right_after_back"] == [])
-    # 位置は上の操作の順（0 から数える）。12 = 1 回進めただけの「左に戻る」、19 = 右が片づいた後の「選ぶ」
-    check("右が片づいている間は右を選べない", p["status"][19] == MSG["right_none"], p["status"][19])
+    print("\n[5] 左右の切り替え（study_v15：左に戻っても右は残る）")
+    at = p["at"]
+    check("左へ戻っても右の候補は残る", p["right_after_back"] == p["right_before_back"] != [])
+    check("戻ったら、左に新しい候補を出したと言う", p["status"][at["back"]] == MSG["back_shown"].format(n=6),
+          p["status"][at["back"]])
+    check("左で選ばずにもう一度戻ると、左を出し直す",
+          p["status"][at["redraw"]] == MSG["back_shown"].format(n=6)
+          and p["left_after_redraw"] != p["left_after_back"])
+    check("左に戻った後も右を選べる", p["status"][at["pick_while_left"]].startswith("右の "),
+          p["status"][at["pick_while_left"]])
+    check("左で選ばずに右を続けられる", p["status"][at["resume"]].startswith(MSG["right_shown"].format(n=6)),
+          p["status"][at["resume"]])
+    check("右を続けた後は、残っている左の候補からは進めない",
+          p["status"][at["stale_left"]] == MSG["left_not_now"] == p["status"][at["stale_left"] + 1],
+          p["status"][at["stale_left"]])
+    # 位置は上の操作の順（0 から数える）。12 = 1 回進めただけの「← 初期値を引き直す」、16 = 2 つ選んで戻ろうとした
     check("1回進めただけでは左に戻れない", p["status"][12] == MSG["back_too_early"].format(k=1), p["status"][12])
     check("2つ選んで左に戻ろうとしたら、1つだけと言う", p["status"][16] == MSG["right_need_one"], p["status"][16])
+    for cond in ("P", "N"):
+        lg = logs[cond]
+        rets = [e for e in lg if e["action"] == "return_to_gacha"]
+        check(f"{cond}: ログ：出し直しの印（redraw）と、右を続けた記録（resume_right）",
+              [e.get("redraw") for e in rets] == [False, True, False]
+              and sum(e["action"] == "resume_right" for e in lg) == 1,
+              str([e.get("redraw") for e in rets]))
+
+    print("\n[5b] 左で選ばずに右を続けると、戻る前の右の状態から次を作る（study_v15、P・N）")
+    import torch  # noqa: E402
+    for cond in ("P", "N"):
+        _, c, itf = make(tempfile.mkdtemp(), cond)
+        sysm = itf.iec_system
+        c.generate_left(); c.pick_left(0); c.start_right(0); c.next_right([1]); c.next_right([2])
+        x_t = sysm._conditioning_x_T.clone()
+        before = {k: getattr(sysm, k, None) for k in ("_anchor_replaced", "_anchor_returns", "_anchor_evolved")}
+        c_star = sysm._conditioning_c_base.clone()
+        c.back_left([3])
+        gacha_cleared = sysm._conditioning_x_T is None    # ガチャは共有の x_T を消す（控えが要る理由）
+        c.back_left([3])                                  # 左の出し直し
+        returns_once = sysm._anchor_returns == (before["_anchor_returns"] or 0) + 1
+        c_star_kept = torch.equal(sysm._conditioning_c_base, c_star)
+        c.next_right([3])
+        kids = [g for g, _ in itf.current_results]
+        check(f"{cond}: ガチャは共有の x_T を消すが、右を続けると戻る前の x_T に戻る",
+              gacha_cleared and torch.equal(sysm._conditioning_x_T, x_t)
+              and all(g.x_T is not None and torch.equal(g.x_T, x_t) for g in kids))
+        check(f"{cond}: 出し直しても持ち帰りは 1 回と数える（戻る前の右の状態から戻り直す）", returns_once)
+        check(f"{cond}: 戻っている間、c* は動かない", c_star_kept)
+        check(f"{cond}: 右を続けたら、持ち帰りの記録は戻る前のまま（左で選んでいない）",
+              getattr(sysm, "_anchor_replaced", None) == before["_anchor_replaced"]
+              and getattr(sysm, "_anchor_evolved", None) == before["_anchor_evolved"],
+              str((before, getattr(sysm, "_anchor_replaced", None))))
+        check(f"{cond}: 右を続けた後は右にいて、続けた回数は数え直さない（2 → 3）",
+              c.phase == "right" and c.run_steps == 3, str((c.phase, c.run_steps)))
+        c.back_left([0]); c.pick_left(2); c.start_right(2)
+        check(f"{cond}: 左で選んで右へ進むと、控えは捨てる（次に戻るときは新しく控える）",
+              getattr(itf, "_stage2_snapshot", None) is None and c.run_steps == 0)
 
     print("\n[6] T")
     tmp = tempfile.mkdtemp()
@@ -569,21 +658,21 @@ def main() -> int:
         st.append(c.back_left([1]))
         st.append(c.next_right([1])); back.append(c.can_back_left())
         st.append(c.next_right([2])); back.append(c.can_back_left())
-        st.append(c.back_left([3])); back.append(c.can_back_left())
+        st.append(c.back_left([3])); back.append(c.can_back_left())     # 戻っても数え直さない（study_v15）
         st.append(c.start_right(1)); back.append(c.can_back_left())     # 右へ進むたびに数え直す
         st.append(c.back_left([0]))
         st.append(c.generate_left())                                     # やり直しは止めない
         c.start_right(2)
         st.append(c.decide(c.history_choices()[-1], text_mode=False))   # 一度届いていれば決められる
         runs12[cond] = dict(st=st, back=back, decided=c.decided, tmp=tmp, itf=itf)
-        check(f"{cond}: 戻れるのは右で2回進めた後だけ（右へ進むたびに数え直す）",
-              back == [False, False, False, True, False, False], str(back))
+        check(f"{cond}: 戻れるのは右で2回進めた後だけ（右へ進むたびに数え直す。戻っても数え直さない）",
+              back == [False, False, False, True, True, False], str(back))
         check(f"{cond}: 右に出すたびに、あと何回かを添える",
               st[0].endswith(MSG["right_steps_left_first"].format(k=2))
               and st[3].endswith(MSG["right_steps_left_first"].format(k=1))
               and st[4] == MSG["right_shown"].format(n=6) + MSG["right_steps_done_first"]
               and st[6].endswith(MSG["right_steps_left"].format(k=2)), str([st[0], st[3], st[4], st[6]]))
-        # 届いたその回だけ添える（12-09）。3 回目以降は言わない。2 つ目の区間で届いたときは「左に戻る」だけ
+        # 届いたその回だけ添える（12-09）。3 回目以降は言わない。2 つ目の区間で届いたときは「← 初期値を引き直す」だけ
         _, c2, _ = make(tempfile.mkdtemp(), cond)
         c2.generate_left(); c2.start_right(0)
         m = [c2.next_right([0]), c2.next_right([0]), c2.next_right([0])]
@@ -594,7 +683,7 @@ def main() -> int:
               and m[4].endswith(MSG["right_steps_done"]) and not m[4].endswith(MSG["right_steps_done_first"]),
               str(m))
         check(f"{cond}: 届く前は決められない", st[1] == MSG["decide_before_steps"].format(m=2), st[1])
-        check(f"{cond}: 届く前の「左に戻る」は断る", st[2] == MSG["back_too_early"].format(k=2)
+        check(f"{cond}: 届く前の「← 初期値を引き直す」は断る", st[2] == MSG["back_too_early"].format(k=2)
               and st[7] == MSG["back_too_early"].format(k=2), str([st[2], st[7]]))
         check(f"{cond}: 左の「候補を出す」（やり直し）は止めない", st[8] == MSG["left_shown"].format(n=6), st[8])
         check(f"{cond}: 一度届いていれば、今の区間が届いていなくても決められる",
@@ -634,13 +723,13 @@ def main() -> int:
     demo0, _, _ = make(tempfile.mkdtemp(), "P")
     check("試行の番号を渡さなければ（練習）一文を出さない",
           not any(isinstance(b, gr.Markdown) and b.value == TRIAL_NOTE for b in demo0.blocks.values()))
-    backs = [b for b in demo0.blocks.values() if isinstance(b, gr.Button) and b.value == "← 左に戻る"]
-    check("「← 左に戻る」は最初はグレー（押すと理由が出る。study_v14 から押せなくはしない）",
+    backs = [b for b in demo0.blocks.values() if isinstance(b, gr.Button) and b.value == BACK_LABEL]
+    check(f"「{BACK_LABEL}」は最初はグレー（押すと理由が出る。study_v14 から押せなくはしない）",
           len(backs) == 1 and backs[0].interactive is not False and "btn-off" in (backs[0].elem_classes or []))
 
     print("\n[13] 選んだ時点で「残した音」に入り、取り消すと外れる（study_v14、P・N）。T の ★ も同じ扱い")
     from audioldm.study_ui import STAR, STARRED, _list_outputs  # noqa: E402
-    check("版は study_v14", UI_VERSION == "study_v14")
+    check("版は study_v15", UI_VERSION == "study_v15")
     runs13 = {}
     for cond in ("P", "N"):
         tmp = tempfile.mkdtemp()
@@ -659,7 +748,7 @@ def main() -> int:
         check(f"{cond}: 左で選び直すと、前の音は一覧から外れる",
               len(h2) == 1 and "左 1回目の5" in h2[0] and c13.list_value() == h2[0], str(h2))
         c13.start_right(4)
-        check(f"{cond}: 右へ進んだ音はそのまま残る（「この音で右へ」で重ねて入らない）",
+        check(f"{cond}: 右へ進んだ音はそのまま残る（「この音で探す」で重ねて入らない）",
               len(c13.history_choices()) == 1, str(c13.history_choices()))
         keys = [h["key"] for h in itf13.selection_history]
         fresh = [j for j in range(6) if itf13._sound_key(itf13.current_results[j][0]) not in keys]
@@ -745,7 +834,7 @@ def main() -> int:
     ce.next_right([1])
     oks.append(ce.next_right([1]))
     check("ふつうの文は印なし", not any(isinstance(m, Err) for m in oks), str(oks))
-    check("pick_left は右にいる間、左に戻るよう言う", errs[-1] == MSG["left_not_now"], errs[-1])
+    check("pick_left は右にいる間、左からやり直す方法を言う", errs[-1] == MSG["left_not_now"], errs[-1])
     u_err, u_err2, u_ok = _status(errs[0]), _status(errs[0]), _status(oks[0])
     check("状況欄：赤のときは status-error、続けて出すと光り方を入れ替える",
           "status-error" in u_err["elem_classes"] and "status-error" in u_err2["elem_classes"]
@@ -767,10 +856,10 @@ def main() -> int:
     cb.list_choice = cb.history_choices()[0]
     r6 = cb.decide_ready(False)
     check("使えるか：最初は全部グレー", r0 == (False, False, False, False), str(r0))
-    check("使えるか：「この音で右へ」は左で選んでから", (r1, r2) == (False, True), str((r1, r2)))
-    check("使えるか：右では「次の候補を出す」は選んでから、「← 左に戻る」は2回進めるまでグレー",
+    check("使えるか：「この音で探す」は左で選んでから", (r1, r2) == (False, True), str((r1, r2)))
+    check("使えるか：右では「次の候補を出す」は選んでから、「← 初期値を引き直す」は2回進めるまでグレー",
           r3 == (False, False, True, False), str(r3))
-    check("使えるか：「← 左に戻る」は 1 つだけ選んでいるとき（2 つ以上・0 はグレー）", r4 == (True, False, False), str(r4))
+    check("使えるか：「← 初期値を引き直す」は 1 つだけ選んでいるとき（2 つ以上・0 はグレー）", r4 == (True, False, False), str(r4))
     check("使えるか：「これに決める」は一覧で選んでから", (r5, r6) == (False, True), str((r5, r6)))
     cb.min_search_seconds = 600
     check("使えるか：最低時間の前の「これに決める」はグレー", not cb.decide_ready(False))
@@ -778,7 +867,7 @@ def main() -> int:
         demo, c14, _ = make(tempfile.mkdtemp(), cond)
         bl = list(demo.blocks.values())
         btn = {b.value: b for b in bl if isinstance(b, gr.Button)}
-        names = ["これに決める"] + (["生成"] if cond == "T" else ["この音で右へ →", "次の候補を出す", "← 左に戻る"])
+        names = ["これに決める"] + (["生成"] if cond == "T" else [START_LABEL, NEXT_LABEL, BACK_LABEL])
         check(f"{cond}: 最初に使えないボタンはグレーで始まる（押せなくはしない）",
               all(BTN_OFF in (btn[n].elem_classes or []) and btn[n].interactive is not False for n in names),
               str({n: btn[n].elem_classes for n in names}))
