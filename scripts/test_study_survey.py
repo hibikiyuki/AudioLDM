@@ -84,7 +84,12 @@ ok("個人が特定できない" in items["pre"]["intro"], "事前アンケー�
 pre = {it["id"]: it for it in items["pre"]["items"]}
 ok("prompt_ai" in pre, "文章で AI に指示する経験を聞く（T の得手不得手の説明に使う）")
 ok("今も続けている" in pre["instrument"]["options"], "楽器・歌は、今も続けているかを分ける")
-ok(len(pre["listen_freq"]["options"]) == 4, "聴く頻度は、毎日聴く人を時間で分ける")
+ok(pre["listen_freq"]["options"] == ["ほとんど聴かない", "30分未満", "30分〜1時間", "1〜2時間", "2時間以上"]
+   and "1日" in pre["listen_freq"]["text"], "聴く量は 1 日あたりの時間で聞く（頻度と時間を混ぜない。survey_v8）")
+ok(pre["music_ai"]["options"] == ["使ったことがない", "1〜2回", "3〜9回", "10回以上"],
+   "音楽生成 AI は回数で区切り、境目が重ならない（survey_v8）")
+ok(pre["prompt_ai"]["options"] == ["使ったことがない", "月に数回以下", "週に数回", "ほぼ毎日"],
+   "文章・画像の AI は頻度で区切る（「よく使う」に集まらない。survey_v8）")
 rec = items["pre"]["items"][-1]
 ok(rec["id"] == "recording_checked" and rec["options"] == ["確かめた"] and rec.get("required", True),
    "事前アンケートの最後は録画の確認（必須、選択肢は「確かめた」だけ。survey_v5）")
@@ -149,7 +154,7 @@ ok(ans == {"S1": {"方法1": "2位", "方法2": "1位", "方法3": "3位"}} and 
    "保存の形は v2 と同じ {項目: n位}（1位に方法2 → 方法2 が 1位）")
 ok(secr.collect(["方法2", "方法2", "方法3"])[1], "同じものを2つの順位に選ぶと通さない")
 ok(secr.collect(["方法2", None, "方法3"])[1], "未入力の順位があると通さない")
-ok(ss.SURVEY_VERSION == "survey_v7", "版を上げた")
+ok(ss.SURVEY_VERSION == "survey_v8", "版を上げた")
 ok("録画" in items["pre"].get("recording_note", "")
    and not any(items[k].get("recording_note") for k in items if k != "pre"),
    "録画の確認の枠は事前アンケートだけに出す（survey_v5）")

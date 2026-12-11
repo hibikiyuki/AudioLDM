@@ -84,7 +84,9 @@ LIKERT_MID = "どちらでもない"
 # 2026-12-09（survey_v7）：二択の R1 と順位の B_rank を削り、7 件法だけにする（同じ比較を二重に聞かない。
 # 食い違いの確認の文もなくなる）。全体のアンケートで、方法の番号に「文字で書く方法／選ぶ方法」を添える
 # （どちらの画面だったかは伏せる必要がない。P と N はどちらも「選ぶ方法」なので区別は出ない）
-SURVEY_VERSION = "survey_v7"
+# 2026-12-11（survey_v8）：事前アンケートの music_ai・prompt_ai・listen_freq の選択肢の刻みを直す
+# （回数・頻度・1 日あたりの時間で区切る）。id と保存の形は v7 と同じ
+SURVEY_VERSION = "survey_v8"
 
 
 def likert_choices(low: str, high: str) -> list[tuple[str, str]]:
