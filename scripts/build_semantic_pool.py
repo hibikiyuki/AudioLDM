@@ -235,16 +235,17 @@ def suggest_band(word_emb_path: Path, cap_emb_path: Path, band=(0.50, 0.80),
 
 # 実験で使っている注入帯（scripts/run_self_trial.py の --injection_band、sim_step_size.py の BAND など）。
 # 2026-12-05 に [0.39, 0.63]（分位合わせ）から [-1, 0.7]（上端は音の変化量、下端は聴取で置かない）に替えた。
-# docs/caption_pool_procedure.md 付録 A.7
-CURRENT_BAND = (-1.0, 0.7)
+# 2026-12-14 に下端 0.2（説明文どうしの cos の中央値）を置いて [0.2, 0.7] にした。
+# docs/caption_pool_procedure.md 付録 A.7・A.8
+CURRENT_BAND = (0.2, 0.7)
 OLD_BAND = (0.39, 0.63)     # 分位合わせで決めていた帯（付録 A.4。--band-only はこの由来を再現する）
 
 
 def band_spread(word_emb_path: Path, cap_emb_path: Path, seeds=(0, 1, 2, 3)) -> None:
     """分位合わせによる帯の提案を、参照に使う c* の取り方（seed）を変えて出す。
 
-    2026-12-05 までは、この提案の動きの範囲に今の帯が入るかで帯を変えるかを決めていた。今の帯 [-1, 0.7] は
-    分位合わせで決めたものではない（付録 A.7）ので、この出力は旧い帯 [0.39, 0.63] の由来（付録 A.4）を
+    2026-12-05 までは、この提案の動きの範囲に今の帯が入るかで帯を変えるかを決めていた。今の帯 [0.2, 0.7] は
+    分位合わせで決めたものではない（付録 A.7・A.8）ので、この出力は旧い帯 [0.39, 0.63] の由来（付録 A.4）を
     再現する記録としてだけ使う。
     """
     suggest_band(word_emb_path, cap_emb_path, seed=seeds[0])
@@ -260,7 +261,7 @@ def band_spread(word_emb_path: Path, cap_emb_path: Path, seeds=(0, 1, 2, 3)) -> 
           and hi_rng[0] - 0.005 <= OLD_BAND[1] <= hi_rng[1] + 0.005)
     print(f"  旧い帯 [{OLD_BAND[0]:.2f}, {OLD_BAND[1]:.2f}]："
           + ("提案の動きの範囲に入っている" if ok else "提案の動きの範囲から外れている"))
-    print(f"  今の帯 [{CURRENT_BAND[0]:g}, {CURRENT_BAND[1]:g}] は分位合わせで決めたものではない（付録 A.7）。"
+    print(f"  今の帯 [{CURRENT_BAND[0]:g}, {CURRENT_BAND[1]:g}] は分位合わせで決めたものではない（付録 A.7・A.8）。"
           "帯を変えるかどうかは手順 5 の基準で決める")
 
 

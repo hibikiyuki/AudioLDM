@@ -204,7 +204,7 @@ def build_command(cond: str, keyword: str, label: str, args, pid: str | None = N
         cmd += ["--trial_label", trial_label]
     if cond in ("P", "N"):
         cmd += ["--mode", "two_axis", "--semantic_pool", CAPTION_POOL, "--min_right_steps", str(MIN_RIGHT_STEPS),
-                "--injection_band=-1,0.7",  # 帯は付録 A.7（2026-12-05）。値が負で始まるので = で書く
+                "--injection_band=0.2,0.7",  # 帯は付録 A.8（2026-12-14）。下端が負になるときは = で書く
                 "--anchor_follow", str(args.anchor_follow)]
         if cond == "N":
             cmd += ["--no_feedback"]

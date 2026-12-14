@@ -134,8 +134,9 @@ def main():
     parser.add_argument("--injection_band", type=str, default=None,
                         help="変異・注入でプールから引く方向を、c* との cos 類似度が\n"
                              "この帯 lo,hi に入るものに限る。未指定ならプール全体から引く。\n"
-                             "実験（説明文プール・MusicLDM）では -1,0.7：c* とほぼ同じ意味（cos 0.7 超）の\n"
-                             "説明文だけを除く（docs/caption_pool_procedure.md 付録 A.7、2026-12-05）。\n"
+                             "実験（説明文プール・MusicLDM）では 0.2,0.7：c* とほぼ同じ意味（cos 0.7 超）の\n"
+                             "説明文と、c* から遠い側の半分（cos 0.2 未満）を除く\n"
+                             "（docs/caption_pool_procedure.md 付録 A.7・A.8、2026-12-14）。\n"
                              "値が負で始まるときは --injection_band=-1,0.7 と = で書く")
     parser.add_argument("--output_dir", type=str, default="./output/iec_gradio",
                         help="セッション保存先のルート (ユーザスタディ時は ./output/iec_user_study 推奨)")
