@@ -547,6 +547,8 @@ def main() -> int:
     ap.add_argument("--root", type=Path, default=Path("output/iec_user_study"))
     ap.add_argument("--out_dir", type=Path, help="既定 <root>/_summary")
     ap.add_argument("--all_sessions", action="store_true", help="参加者×条件で1つに絞らず全セッションを出す")
+    ap.add_argument("--include_practice", action="store_true",
+                    help="練習（参加者ID が _practice で終わる）も含める。既定では除く")
     ap.add_argument("--pair", type=Path, metavar="SESSION_DIR", help="最初の音と最終音の A/B を出す")
     args = ap.parse_args()
 
@@ -563,6 +565,13 @@ def main() -> int:
             rows.append(summarize_session(s))
         except (json.JSONDecodeError, FileNotFoundError, KeyError) as e:
             print(f"⚠️  読めないセッション {s}: {e}")
+    # 練習は run_self_trial.py が <参加者ID>_practice に分けて保存する。本番の集計に混ぜない
+    # （2026-12-14 まで混ざっており、パイロットの条件ごとの中央値に練習の P・T が入っていた）
+    if not args.include_practice:
+        n_all = len(rows)
+        rows = [r for r in rows if not str(r["participant_id"] or "").endswith("_practice")]
+        if len(rows) < n_all:
+            print(f"（練習の {n_all - len(rows)} セッションを除いた。含めるなら --include_practice）")
     if not args.all_sessions:
         rows = pick_one_per_cell(rows)
 
