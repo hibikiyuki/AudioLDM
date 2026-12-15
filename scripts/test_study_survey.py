@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import run_self_trial as rst  # noqa: E402
 import study_survey as ss  # noqa: E402
 
-KW = ["元気の出る曲", "しっとりする曲"]
+KW = ["楽しい曲", "悲しい曲"]
 fails = 0
 
 
@@ -57,7 +57,7 @@ else:
         p2 = ss.Plan("PNT", KW)
         s1, s2 = ss.find_session(pid, "P", KW[0]), ss.find_session(pid, "P", KW[1])
         ok(s1 is not None and s2 is not None and s1 != s2, "同じ方法でも、お題ごとに別のセッションを引く")
-        ok(ss.find_session(pid, "P", "癒やされる曲") is None, "やっていないお題は None")
+        ok(ss.find_session(pid, "P", "かっこいい曲") is None, "やっていないお題は None")
         asg, missing = ss.block_assignment(pid, p2, 1)
         ok(not missing and sorted(asg[x]["condition"] for x in ss.BLOCK_LABELS) == ["N", "P", "T"],
            f"X・Y・Z に P・N・T が1つずつ：{ {x: asg[x]['condition'] for x in ss.BLOCK_LABELS} }")
@@ -72,7 +72,8 @@ else:
 print("[3] 質問の設定ファイル")
 import yaml  # noqa: E402
 items = yaml.safe_load(open(ROOT / "scripts" / "survey_items.yaml", encoding="utf-8"))
-ok(all(k in items for k in ("pre", "condition", "ab", "block", "overall")), "5つの節がそろっている")
+ok(all(k in items for k in ("pre", "condition", "first", "block", "overall")) and "ab" not in items,
+   "5つの節がそろっている（A・B の節は 2 ページ目の first に替えた。survey_v9）")
 ids = [it["id"] for sec in items.values() for it in sec["items"]]
 ok(len(ids) == len(set(ids)), "質問の id が重複していない")
 words = ("進化", "提案", "選択非反映", "テキスト手打ち", "IEC", "c*", "N ", "P ")
@@ -124,9 +125,19 @@ ok("Q5" not in q and "Q5_ease" in q and "楽" in q["Q5_ease"]["high"],
    "負担の質問は「楽だったか」に向きをそろえ、旧 Q5 と id を分ける")
 ok(all(it["type"] != "likert" or "負担" not in it["high"] for sec in items.values() for it in sec["items"]),
    "7 が悪い側になる質問がない")
-ok([it["id"] for it in items["ab"]["items"]] == ["R2", "R3"]
-   and all(it["type"] == "likert" for it in items["ab"]["items"]),
-   "最初の音と最終音の聴き比べは 7 件法の R2・R3 だけ（二択の R1 は削った）")
+ok([it["id"] for it in items["condition"]["items"]] == ["Q1", "Q2", "Q3", "Q6", "Q7", "Q5_ease", "Q4", "Q_free"],
+   "1 ページ目は Q1・Q2・Q3・Q6・Q7・Q5・Q4・自由記述の順（survey_v9）")
+ok(q["Q6"]["type"] == q["Q7"]["type"] == "likert" and "細かな違い" in q["Q6"]["text"]
+   and "イメージ" in q["Q7"]["text"], "Q6（細かな違い）・Q7（イメージがはっきりしたか）を足した")
+ok(not q["Q_free"].get("required", True), "自由記述は任意のまま")
+fi = {it["id"]: it for it in items["first"]["items"]}
+ok(list(fi) == ["R_first", "R_first_pref"] and all(it["type"] == "likert" for it in fi.values()),
+   "2 ページ目は最初の音の近さ R_first と好み R_first_pref（ゼミ (11) で好みを足した）")
+ok(fi["R_first"]["low"] == q["Q1"]["low"] and fi["R_first"]["high"] == q["Q1"]["high"]
+   and fi["R_first_pref"]["low"] == q["Q2"]["low"] and fi["R_first_pref"]["high"] == q["Q2"]["high"],
+   "最初の音の近さ・好みは Q1・Q2 と同じ尺度（伸び＝Q1 − R_first、Q2 − R_first_pref）")
+ok(fi["R_first"]["text"].startswith("最初の音は") and fi["R_first_pref"]["text"].startswith("最初の音は"),
+   "2 ページ目は最初の音だけを問う（最終音は 1 ページ目で答えた）")
 ok([it["id"] for it in items["block"]["items"]] == ["B_X", "B_Y", "B_Z"],
    "3 つの音の聴き比べは 7 件法の B_X・B_Y・B_Z だけ（順位の B_rank は削った）")
 ok(not hasattr(ss, "rank_score_conflicts") and not hasattr(ss, "CONFLICT_AB_MSG"),
@@ -154,7 +165,7 @@ ok(ans == {"S1": {"方法1": "2位", "方法2": "1位", "方法3": "3位"}} and 
    "保存の形は v2 と同じ {項目: n位}（1位に方法2 → 方法2 が 1位）")
 ok(secr.collect(["方法2", "方法2", "方法3"])[1], "同じものを2つの順位に選ぶと通さない")
 ok(secr.collect(["方法2", None, "方法3"])[1], "未入力の順位があると通さない")
-ok(ss.SURVEY_VERSION == "survey_v8", "版を上げた")
+ok(ss.SURVEY_VERSION == "survey_v9", "版を上げた")
 ok("録画" in items["pre"].get("recording_note", "")
    and not any(items[k].get("recording_note") for k in items if k != "pre"),
    "録画の確認の枠は事前アンケートだけに出す（survey_v5）")
@@ -171,6 +182,49 @@ _spec.loader.exec_module(_lv)
 ok(abs(_lv.a_weight_db(_vc, _sr) - _lv.PRESENT_A_CAP_DB) < 0.05 and _lv.rms_db(_vc) <= _lv.PRESENT_RMS_CAP_DBFS
    and 20 * np.log10(np.abs(_vc).max()) < -1.0,
    "音量合わせの音は、本番の上限（A 特性 −16）ちょうどで、RMS も上限の内、割れていない")
+
+print("[5c] 全体の S3a・S3b（survey_v9）")
+ov = {it["id"]: it for it in items["overall"]["items"]}
+ok(list(ov) == ["S1", "S2", "S3a", "S3b"], "全体は S1・S2・S3a・S3b の順（S3 を分けた）")
+ok(ov["S3a"]["type"] == "choice" and ov["S3a"]["options"] == ["感じた", "感じなかった", "わからない"]
+   and ov["S3a"].get("required", True), "S3a は選択肢 3 つ・必須")
+ok(ov["S3b"]["type"] == "text" and not ov["S3b"].get("required", True), "S3b は自由記述・任意")
+ok("反映" not in json.dumps(items["overall"], ensure_ascii=False), "全体の文に「反映」を使わない")
+ok(ss.select_positions("NTP") == (1, 3) and ss.select_positions("TPN") == (2, 3)
+   and ss.select_positions("PNT") == (1, 2), "選ぶ方法の番号は P・N の位置（小さい順）")
+with tempfile.TemporaryDirectory() as td:
+    pid = Path(td) / "DEMO"
+    pid.mkdir()
+    d_ov = ss.build(pid, ss.Plan("NTP", KW), items, only="overall")
+    labels = [b.label for b in d_ov.blocks.values() if isinstance(b, (gr.Radio, gr.Textbox)) and b.label]
+    ok(any(l.startswith("方法1と方法3は、どちらも選ぶ方法でした") for l in labels),
+       "順番 NTP なら S3a は「方法1と方法3は…」")
+    ok(not any("{a}" in l or "{b}" in l for l in labels), "{a}・{b} が残らない")
+
+print("[5d] 試行ごとの 2 ページ（survey_v9）")
+with tempfile.TemporaryDirectory() as td:
+    pid = Path(td) / "DEMO"
+    pid.mkdir()
+    d_t = ss.build(pid, ss.Plan("PNT", KW), items, only="trial1")
+    auds = [b.label for b in d_t.blocks.values() if isinstance(b, gr.Audio)]
+    ok(auds == ["最終的に選んだ音", "最初の音", "最終的に選んだ音"],
+       "1 ページ目は最終音だけ、2 ページ目は最初の音と最終音を名前付きで並べる（A・B はない）")
+    btns = [b.value for b in d_t.blocks.values() if isinstance(b, gr.Button)]
+    ok(btns == ["次へ", "回答を保存する", "回答を保存する"], "1 ページ目に「次へ」と保存、2 ページ目に保存")
+    groups = [b for b in d_t.blocks.values() if isinstance(b, gr.Group)]
+    ok(len(groups) == 2 and groups[1].visible is False, "2 ページ目は最初は隠れている")
+_orig_ap = ss.assign_pair
+try:
+    ss.assign_pair = lambda sdir, first_is_a=None: ({"A": "first.wav", "B": "final.wav", "first_is": "A"}, "", True)
+    ok(ss.first_final(Path("x")) == ({"first": "first.wav", "final": "final.wav"}, "", False),
+       "最初の音と最終音がそろえば 2 ページ目に並べる")
+    ss.assign_pair = lambda sdir, first_is_a=None: (None, "最終音は最初に選んだ音そのものです", True)
+    ok(ss.first_final(Path("x"))[0] is None and ss.first_final(Path("x"))[2] is True,
+       "最終音＝最初の音なら 2 ページ目を出さず、そのことを残す")
+    ss.assign_pair = lambda sdir, first_is_a=None: (None, "最終音が確定されていません", False)
+    ok(ss.first_final(Path("x"))[2] is False, "記録がないときは「最終音＝最初の音」としない")
+finally:
+    ss.assign_pair = _orig_ap
 
 print("[6] 参加者の画面に実験者用の欄を出さない")
 with tempfile.TemporaryDirectory() as td:

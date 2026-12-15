@@ -6,7 +6,7 @@
   お題1：試行1（方法1）→ アンケート → 試行2（方法2）→ アンケート → 試行3（方法3）→ アンケート → 3つの音の聴き比べ
   お題2：試行4〜6 → 同上
   全体のアンケート → 終わりの画面
-お題を1つにすれば（--keywords 元気の出る曲）、1人3試行の形になる。
+お題を1つにすれば（--keywords 楽しい曲）、1人3試行の形になる。
 
 進行は自動（2026-11-21）：
   - 実験用の画面とアンケートを、**同じポート**で1つずつ起動し直す。参加者のタブは自分で
@@ -39,7 +39,7 @@
   python scripts/run_self_trial.py --check
 
   # お題を1つだけ（1人3試行） / アンケートなし / 1方法だけ / 起動コマンドの確認だけ
-  python scripts/run_self_trial.py --keywords しっとりする曲
+  python scripts/run_self_trial.py --keywords 悲しい曲
   python scripts/run_self_trial.py --no_survey
   python scripts/run_self_trial.py --only T --no_survey
   python scripts/run_self_trial.py --dry_run
@@ -567,7 +567,7 @@ def make_plan(order: str, keywords: list[str], only: str | None) -> list[tuple]:
 def main() -> int:
     ap = argparse.ArgumentParser(description="P・N・T を本番と同じ設定・同じ流れで行う")
     ap.add_argument("--order", default="PNT", help="方法の順番（P/N/T の並べ替え。既定 PNT）。どのお題でも同じ")
-    ap.add_argument("--keywords", default="元気の出る曲,しっとりする曲",
+    ap.add_argument("--keywords", default="楽しい曲,悲しい曲",   # 2026-12-15 ゼミ (11) で本実験のお題を変えた
                     help="お題（実施順、カンマ区切り）。1つにすると 1 人 3 試行の形")
     ap.add_argument("--only", choices=["P", "N", "T"], help="この方法だけ行う（確認用）")
     ap.add_argument("--participant_id", default=f"SELF_{datetime.now():%Y%m%d_%H%M}")

@@ -2,14 +2,16 @@
 """ユーザスタディのアンケート画面。
 
 実験の流れ（2026-11-17 ゼミで変更）：お題ごとに P・N・T の3方法を行う。
-  お題1（元気の出る曲）：方法1 → 方法2 → 方法3 → 3つの音の聴き比べ
-  お題2（しっとりする曲）：方法1 → 方法2 → 方法3 → 3つの音の聴き比べ
+  お題1：方法1 → 方法2 → 方法3 → 3つの音の聴き比べ
+  お題2：方法1 → 方法2 → 方法3 → 3つの音の聴き比べ
+本実験のお題は「楽しい曲」「悲しい曲」（2026-12-15 ゼミ (11)。順番は参加者で入れ替える。local/本実験_起動コマンド.md）。
 方法の順番（--order、6通り）は参加者ごとに変え、2つのお題で同じにする。お題1つだけの形（--keywords に1つ）にもできる。
 
 段階：
   pre        事前アンケート
-  trial<k>   試行 k の直後（k=1..3×お題数）。Q1〜Q5 と、最初の音と最終音の聴き比べ（3方法とも。
-             T の最初の音は、最初の生成の6個から ★ を付けた音）
+  trial<k>   試行 k の直後（k=1..3×お題数）。1 ページ目は最終音について Q1〜Q7・自由記述、2 ページ目は
+             最初の音と最終音を名前を付けて並べ、最初の音の近さと好み（survey_v9。3方法とも。
+             T の最初の音は、最初の生成の6個から画面が無作為に選んだ音）
   block<b>   お題 b の3試行の後。3方法の最終音を、方法を伏せ順番を入れ替えて X・Y・Z として並べる
   overall    全体
   done       終わりの画面（保存するものはない。run_self_trial.py が最後に出す）
@@ -86,7 +88,11 @@ LIKERT_MID = "どちらでもない"
 # （どちらの画面だったかは伏せる必要がない。P と N はどちらも「選ぶ方法」なので区別は出ない）
 # 2026-12-11（survey_v8）：事前アンケートの music_ai・prompt_ai・listen_freq の選択肢の刻みを直す
 # （回数・頻度・1 日あたりの時間で区切る）。id と保存の形は v7 と同じ
-SURVEY_VERSION = "survey_v8"
+# 2026-12-15（survey_v9、ゼミ (11)）：試行ごとのページを入れ替える。1 ページ目で最終音だけを聴いて Q1〜Q7・自由記述
+# （Q6・Q7 を足した）、2 ページ目で最初の音と最終音を名前を付けて伏せずに並べ、最初の音の近さ R_first と好み
+# R_first_pref を問う（A・B の R2・R3 はなくなる）。最終音＝最初の音なら 2 ページ目は出さない。全体の S3 を
+# S3a（選ぶ方法 2 つに違いを感じたか、選択肢）と S3b（自由記述）に分ける。既定のお題を「楽しい曲」「悲しい曲」にする
+SURVEY_VERSION = "survey_v9"
 
 
 def likert_choices(low: str, high: str) -> list[tuple[str, str]]:
@@ -104,7 +110,7 @@ def method_labels(order: str) -> dict[str, str]:
     """方法の番号に種類を添えた見出し {"方法1": "方法1（選ぶ方法）", ...}。保存する値は番号のまま。"""
     return {f"方法{n}": f"方法{n}（{method_kind(c)}）" for n, c in enumerate(order, 1)}
 
-DEFAULT_KEYWORDS = "元気の出る曲,しっとりする曲"
+DEFAULT_KEYWORDS = "楽しい曲,悲しい曲"
 BLOCK_LABELS = ["X", "Y", "Z"]
 DONE_MSG = "保存しました。次の画面に進みます。そのままお待ちください。"
 END_MSG = "## 以上で終わりです\nご協力ありがとうございました。実験者に声をかけてください。"
@@ -234,15 +240,23 @@ def overall_finals(pid_dir: Path, plan: Plan) -> list[tuple[str, int, str, str |
     return rows
 
 
-def ab_first_is_a(pid: str, b: int, n: int) -> bool:
-    """聴き比べで、最初の音を A に置くか。くじではなく、ちょうど半々になるよう決める。
+def first_final(sdir: Path) -> tuple[dict | None, str, bool]:
+    """試行ごとの 2 ページ目に並べる最初の音と最終音（survey_v9。伏せずに名前を付けて並べる）。
 
-    同じ方法（位置 n）はお題1とお題2で A・B が入れ替わる。お題が1つの形では、参加者番号の
-    偶奇で入れ替わる（番号のない ID はハッシュの偶奇）。同じお題の中でも方法ごとに交互になる。
+    確かめること（最初の音の記録があるか・上書きされていないか・最終音が最初の音そのものか）は
+    assign_pair と同じものを使う（A＝最初の音として呼ぶ）。
+    戻り値：({"first": パス, "final": パス} or None, 2 ページ目を出さない理由, 最終音＝最初の音か)
     """
-    m = re.search(r"(\d+)$", pid)
-    k = int(m.group(1)) if m else int(hashlib.sha256(pid.encode()).hexdigest(), 16)
-    return (b + n + k) % 2 == 0
+    pair, reason, ok = assign_pair(sdir, first_is_a=True)
+    if pair is None:
+        return None, reason, ok
+    return {"first": pair["A"], "final": pair["B"]}, "", False
+
+
+def select_positions(order: str) -> tuple[int, int]:
+    """選ぶ方法（P・N）の方法の番号（小さい順）。全体の S3a の {a}・{b} に入る（survey_v9）。"""
+    a, b = [n for n, c in enumerate(order, 1) if c in "PN"]
+    return a, b
 
 
 # ---------------------------------------------------------------- 質問の部品
@@ -357,9 +371,9 @@ def trial_note(k, n, cond, kw, sdir, r, pair, reason) -> str:
         if r.get("warnings"):
             L.append(f"- ⚠ {r['warnings']}")
     if pair:
-        L.append(f"- 聴き比べ：最初の音＝**{pair['first_is']}**（参加者には伏せる）")
+        L.append("- 2 ページ目：最初の音と最終音を並べる")
     elif reason:
-        L.append(f"- 聴き比べなし：{reason}")
+        L.append(f"- 2 ページ目なし：{reason}")
     return "\n".join(L)
 
 
@@ -441,7 +455,13 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
                         note = head_note + ("　最終音がそろっていません：" + "、".join(missing) if missing else "")
                         return [note] + [str(resolve(p)) if p else None for _, _, _, p in rows]
                     refresh.append((stage, show_finals, [staff_md] + finals_auds))
-                sec = Section(items[key], method_labels(plan.order) if key == "overall" else None)
+                spec = items[key]
+                if key == "overall":
+                    # S3a の {a}・{b}：選ぶ方法 2 つの方法の番号（survey_v9）
+                    a_, b_ = select_positions(plan.order)
+                    spec = {**spec, "items": [{**it, "text": it["text"].replace("{a}", str(a_)).replace("{b}", str(b_))}
+                                              for it in spec["items"]]}
+                sec = Section(spec, method_labels(plan.order) if key == "overall" else None)
                 sec.build()
                 btn = gr.Button("回答を保存する", variant="primary")
                 status = gr.Markdown(elem_classes=["status-line"])
@@ -454,65 +474,77 @@ def build(pid_dir: Path, plan: Plan, items: dict, only: str | None = None) -> gr
         # 各試行の後
         for stage in [s for s in stages if s.startswith("trial")]:
             k, b, kw, n, cond = plan.trial(int(stage[5:]))
-            # 2ページに分ける（2026-11-25）。1ページ目で A・B（最初の音と最終音、どちらがどちらかは伏せる）を
-            # 聴き比べて答え、2ページ目で最終音を聴きながら Q1〜 に答える。同じページに最終音を置くと、
-            # A・B のどちらが最終音か分かってしまう。A・B がないとき（同じ音など）は2ページ目だけ
+            # survey_v9（2026-12-15）：1 ページ目で最終音だけを聴いて Q1〜Q_free に答え、2 ページ目で最初の音と
+            # 最終音を名前を付けて並べ、最初の音の近さと好みに答える。Q1 を比べる前に答えるため、2 ページ目へ
+            # 進んだら 1 ページ目は隠す（戻らない）。2 ページ目がないとき（最終音＝最初の音など）は、
+            # 1 ページ目のボタンが「次へ」ではなく「回答を保存する」になる
             with gr.Column(visible=stage == stages[0]) as cols[stage]:
                 head = gr.Markdown()
-                with gr.Group(visible=False) as ab_box:
-                    gr.Markdown(f"### {items['ab']['title']}\n{items['ab']['intro']}")
-                    with gr.Row():
-                        aud_a = gr.Audio(label="A", type="filepath", interactive=False, show_download_button=False)
-                        aud_b = gr.Audio(label="B", type="filepath", interactive=False, show_download_button=False)
-                    ab = Section(items["ab"])
-                    ab.build()
-                    ab_next = gr.Button("次へ", variant="primary")
-                    ab_status = gr.Markdown(elem_classes=["status-line"])
-                with gr.Group(visible=False) as cond_box:
+                with gr.Group() as cond_box:
                     final_aud = gr.Audio(label="最終的に選んだ音", type="filepath", interactive=False,
                                          show_download_button=False)
                     sec = Section(items["condition"])
                     sec.build()
+                    next_btn = gr.Button("次へ", variant="primary", visible=False)
                     btn = gr.Button("回答を保存する", variant="primary")
                     status = gr.Markdown(elem_classes=["status-line"])
+                with gr.Group(visible=False) as first_box:
+                    gr.Markdown(f"### {items['first']['title']}\n{items['first']['intro']}")
+                    with gr.Row():
+                        aud_first = gr.Audio(label="最初の音", type="filepath", interactive=False,
+                                             show_download_button=False)
+                        aud_final2 = gr.Audio(label="最終的に選んだ音", type="filepath", interactive=False,
+                                              show_download_button=False)
+                    fs = Section(items["first"])
+                    fs.build()
+                    btn2 = gr.Button("回答を保存する", variant="primary")
+                    status2 = gr.Markdown(elem_classes=["status-line"])
                 ctx = gr.State({})
-                warned = gr.State(False)
 
-            def show(k=k, b=b, kw=kw, n=n, cond=cond, sec=sec, ab=ab):
+            def show(k=k, b=b, kw=kw, n=n, cond=cond, sec=sec, fs=fs):
                 sdir = find_session(pid_dir, cond, kw)
                 r = summarize_session(sdir) if sdir else None
-                pair, reason = None, ""
-                if sdir:
-                    pair, reason, _ = assign_pair(sdir, first_is_a=ab_first_is_a(pid, b, n))
+                pair, reason, same = first_final(sdir) if sdir else (None, "", False)
                 c = {"trial": k, "block": b, "position": n, "condition": cond, "task_keyword": kw,
-                     "session": str(sdir) if sdir else None, "ab_pair": pair, "ab_skipped_reason": reason or None}
+                     "session": str(sdir) if sdir else None, "first_pair": pair,
+                     "first_skipped_reason": reason or None, "final_is_first": same}
                 head = (f"## {fill(items['condition']['title'], kw, n)}\n{items['condition']['intro']}  \n"
                         f"お題：**{kw}**")
                 final = str(resolve(r["final_audio"])) if r and r.get("final_audio") else None
-                return ([trial_note(k, n, cond, kw, sdir, r, pair, reason), head, gr.update(visible=pair is not None),
-                         str(resolve(pair["A"])) if pair else None, str(resolve(pair["B"])) if pair else None, "",
-                         gr.update(visible=pair is None), final, "", c, False]
-                        + sec.relabel(kw, n) + ab.relabel(kw, n))
-            refresh.append((stage, show, [staff_md, head, ab_box, aud_a, aud_b, ab_status, cond_box, final_aud,
-                                          status, ctx, warned]
-                            + sec.flat() + sec.head_comps() + ab.flat() + ab.head_comps()))
+                has2 = pair is not None
+                return ([trial_note(k, n, cond, kw, sdir, r, pair, reason), head, gr.update(visible=True), final,
+                         gr.update(visible=has2), gr.update(visible=not has2), "",
+                         gr.update(visible=False), str(resolve(pair["first"])) if pair else None,
+                         str(resolve(pair["final"])) if pair else None, "", c]
+                        + sec.relabel(kw, n) + fs.relabel(kw, n))
+            refresh.append((stage, show, [staff_md, head, cond_box, final_aud, next_btn, btn, status,
+                                          first_box, aud_first, aud_final2, status2, ctx]
+                            + sec.flat() + sec.head_comps() + fs.flat() + fs.head_comps()))
 
-            def go_next(c, was_warned, *vals, ab=ab):
-                """1ページ目 → 2ページ目（survey_v7 から、食い違いの確認はない）。"""
-                _ans, err = check([(ab, list(vals))])
+            def go_next(*vals, sec=sec):
+                """1 ページ目 → 2 ページ目。1 ページ目の答えがそろってから進む。"""
+                _ans, err = check([(sec, list(vals))])
                 if err:
-                    return err, gr.update(), gr.update(), was_warned, c
-                return "", gr.update(visible=False), gr.update(visible=True), was_warned, c
-            ab_next.click(go_next, [ctx, warned] + ab.flat(), [ab_status, ab_box, cond_box, warned, ctx])
+                    return err, gr.update(), gr.update()
+                return "", gr.update(visible=False), gr.update(visible=True)
+            next_btn.click(go_next, sec.flat(), [status, cond_box, first_box])
 
-            def fn(c, *vals, sec=sec, ab=ab, stage=stage):
+            def fn(c, *vals, sec=sec, stage=stage):
+                """2 ページ目がないときの保存（1 ページ目だけ）。"""
+                if not c:
+                    return fail("（実験者へ）段階を選び直してください")
+                ans, err = check([(sec, list(vals))])
+                return fail(err) if err else save(stage, c, ans)
+            btn.click(fn, [ctx] + sec.flat(), [status, btn])
+
+            def fn2(c, *vals, sec=sec, fs=fs, stage=stage):
+                """2 ページ目の保存（1 ページ目の答えと合わせて 1 つのファイルにする）。"""
                 if not c:
                     return fail("（実験者へ）段階を選び直してください")
                 nc = len(sec.flat())
-                parts = [(sec, list(vals[:nc]))] + ([(ab, list(vals[nc:]))] if c.get("ab_pair") else [])
-                ans, err = check(parts)
+                ans, err = check([(sec, list(vals[:nc])), (fs, list(vals[nc:]))])
                 return fail(err) if err else save(stage, c, ans)
-            btn.click(fn, [ctx] + sec.flat() + ab.flat(), [status, btn])
+            btn2.click(fn2, [ctx] + sec.flat() + fs.flat(), [status2, btn2])
 
         # お題ごとの3つの音の聴き比べ
         for stage in [s for s in stages if s.startswith("block")]:
