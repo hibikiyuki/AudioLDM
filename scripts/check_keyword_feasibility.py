@@ -115,6 +115,29 @@ DEFAULT_PROMPTS = {
                     "and light reverb, slow tempo, no drums. "
                     "Peaceful, calm, soothing and relaxing atmosphere."),
     },
+    # 2026-12-15 ゼミ (11) で本実験のお題を「楽しい曲」「悲しい曲」に変えた（円環モデルの第一象限 対 第三象限）
+    "tanoshii": {
+        "keyword_ja": "楽しい曲",
+        "naive1": "happy song",
+        "naive2": "a fun and cheerful song",
+        "mood_tags": ["happy", "cheerful", "joyful", "joyous", "fun", "playful", "upbeat", "bright",
+                      "festive", "bouncy", "lively", "positive", "celebratory", "uplifting"],
+        "mood_query": "happy, cheerful, joyful and fun music",
+        "crafted": ("A cheerful, bouncy pop tune in a major key with bright ukulele strumming, glockenspiel, "
+                    "handclaps and a walking bass line, and a playful piano lead melody. "
+                    "Medium-fast tempo, happy, joyful and fun mood."),
+    },
+    "kanashii": {
+        "keyword_ja": "悲しい曲",
+        "naive1": "sad song",
+        "naive2": "a sad and melancholic song",
+        "mood_tags": ["sad", "melancholic", "melancholy", "sorrowful", "mournful", "depressing", "gloomy",
+                      "somber", "sombre", "heartbreaking", "tragic", "lonely", "grief"],
+        "mood_query": "sad, melancholic, sorrowful and mournful music",
+        "crafted": ("A slow, sad piano piece in a minor key with a mournful cello melody and soft strings, "
+                    "sparse arrangement, quiet dynamics and long reverb. "
+                    "Melancholic, sorrowful and lonely mood."),
+    },
 }
 MAX_CAPTIONS = 10
 VARIANT_ORDER = ("naive1", "naive2", "ja", "crafted") + tuple(f"cap{i}" for i in range(1, MAX_CAPTIONS + 1))
@@ -206,7 +229,11 @@ def get_translation(text_ja: str, gas_url: str | None):
         if not tr.available:
             continue
         try:
-            return tr.translate(text_ja).strip(), tr.name
+            # translate は (訳文, 情報) を返す（2026-12-15 に合わせた。訳せなかったときは原文が返るので次を試す）
+            en, info = tr.translate(text_ja)
+            if info.get("translated"):
+                return en.strip(), tr.name
+            print(f"  [翻訳] {tr.name} で訳せませんでした: {info.get('error', '')}")
         except Exception as e:
             print(f"  [翻訳] {tr.name} で失敗: {e}")
     return None, None
