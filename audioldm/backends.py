@@ -58,6 +58,17 @@ TRAINING_DURATION = {
     "musicldm": 10.24,   # unet.config.sample_size=256 / 25 フレーム毎秒
 }
 
+# 各バックエンドの既定のガイダンスの強さ w（ε∅ + w(εc − ε∅) の形）。
+# 段階数は IEC の待ち時間のために減らしているが、w はモデルの既定から動かさない（2026-12-17 実験者の判断）。
+#   musicldm 2.0：MusicLDM の論文（DDIM 200 段階・w = 2.0）と diffusers の MusicLDMPipeline の既定
+#   audioldm 2.5：AudioLDM の公開実装（audioldm/pipeline.py）の既定
+# 2026-12-16 までは MusicLDM でも 2.5 を使っていた（AudioLDM の既定を引き継いだまま見直していなかった）。
+# 12-17 の聴き比べ（scripts/listen_guidance_compare.py）で、2.5・3.5 に出る音の崩れが 2.0 では薄かった。
+DEFAULT_GUIDANCE = {
+    "audioldm": 2.5,
+    "musicldm": 2.0,
+}
+
 
 class GenerationBackend:
     """生成バックエンドの共通インタフェース。"""
@@ -249,16 +260,19 @@ class MusicLDMBackend(GenerationBackend):
 
 
 def build_backend(backend: str, model_name: str, device: str,
-                  duration: Optional[float], guidance_scale: float,
+                  duration: Optional[float], guidance_scale: Optional[float],
                   ddim_steps: int, ckpt_path: Optional[str] = None
                   ) -> GenerationBackend:
     """バックエンド名から生成バックエンドを作る。
 
     duration が None の場合は、そのバックエンドの**訓練長**を既定にする。
+    guidance_scale が None の場合は、そのバックエンドの**既定の w**（DEFAULT_GUIDANCE）にする。
     """
     backend = (backend or "audioldm").lower()
     if duration is None:
         duration = TRAINING_DURATION[backend]
+    if guidance_scale is None:
+        guidance_scale = DEFAULT_GUIDANCE[backend]
     cls = {"audioldm": AudioLDMBackend, "musicldm": MusicLDMBackend}.get(backend)
     if cls is None:
         raise ValueError(f"未知のバックエンド: {backend}（audioldm / musicldm）")

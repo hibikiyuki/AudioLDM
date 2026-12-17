@@ -47,8 +47,10 @@ def main():
                              "50 は画像LDM(Stable Diffusion)の diffusers 既定と同じ水準で、\n"
                              "試聴で 200 との差が聴き取れなかったため採用。\n"
                              "参考: AudioLDM 公式は 200 / diffusers の AudioLDMPipeline は 10")
-    parser.add_argument("--guidance_scale", type=float, default=2.5,
-                        help="classifier-free guidance の強さ (既定: 2.5)")
+    parser.add_argument("--guidance_scale", type=float, default=None,
+                        help="classifier-free guidance の強さ w。未指定なら各バックエンドの既定\n"
+                             "（musicldm: 2.0 = MusicLDM の論文と diffusers の既定 / audioldm: 2.5）。\n"
+                             "段階数と違い、w はモデルの既定から動かさない（2026-12-17）")
     parser.add_argument("--present_seconds", type=float, default=None,
                         help="被験者に提示する音声長(秒)。未指定なら生成した全長を提示。\n"
                              "**生成長は訓練長に固定したまま、聴かせる長さだけ短くする。**\n"

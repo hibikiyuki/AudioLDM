@@ -303,7 +303,7 @@ def create_demo_interface(
     show_variation: bool = False,
     show_directions: bool = False,
     ddim_steps: int = 50,
-    guidance_scale: float = 2.5,
+    guidance_scale: Optional[float] = None,   # None ならバックエンドの既定（backends.DEFAULT_GUIDANCE）
     present_seconds=None,
     cond_crossover: str = "extrapolate",
     extrap_alpha_range=(1.1, 1.5),
@@ -831,7 +831,7 @@ def create_text_baseline_interface(
     show_variation: bool = False,
     show_directions: bool = False,
     ddim_steps: int = 50,
-    guidance_scale: float = 2.5,
+    guidance_scale: Optional[float] = None,   # None ならバックエンドの既定（backends.DEFAULT_GUIDANCE）
     present_seconds=None,
     method_label: str = None,
 ) -> gr.Blocks:
@@ -962,7 +962,7 @@ def launch_demo_interface(
     show_variation: bool = False,
     show_directions: bool = False,
     ddim_steps: int = 50,
-    guidance_scale: float = 2.5,
+    guidance_scale: Optional[float] = None,   # None ならバックエンドの既定（backends.DEFAULT_GUIDANCE）
     present_seconds=None,
     cond_crossover: str = "extrapolate",
     extrap_alpha_range=(1.1, 1.5),

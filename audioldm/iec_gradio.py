@@ -47,7 +47,7 @@ class IECInterface:
         backend: str = "audioldm",
         show_directions: bool = False,
         ddim_steps: int = 50,
-        guidance_scale: float = 2.5,
+        guidance_scale: Optional[float] = None,   # None ならバックエンドの既定（backends.DEFAULT_GUIDANCE）
         present_seconds: Optional[float] = None,
         cond_crossover: str = "extrapolate",
         extrap_alpha_range: Tuple[float, float] = (1.1, 1.5),

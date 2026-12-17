@@ -48,7 +48,7 @@ class AudioLDM_IEC:
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         population_size: int = 6,
         duration: Optional[float] = None,   # None なら各バックエンドの訓練長
-        guidance_scale: float = 2.5, # ガイダンススケールのデフォルト値を2.5に設定
+        guidance_scale: Optional[float] = None,   # None なら各バックエンドの既定（backends.DEFAULT_GUIDANCE）
         ddim_steps: int = 200,
         n_candidate_gen_per_text: int = 3,
         ga_mode: str = "latent",
@@ -134,6 +134,7 @@ class AudioLDM_IEC:
             ddim_steps=ddim_steps, ckpt_path=ckpt_path,
         )
         self.duration = self.backend.duration
+        self.guidance_scale = self.backend.guidance_scale   # None を渡したときは既定の値に決まっている
 
         # AudioLDM バックエンドのときだけ latent_diffusion を公開する。
         # conditioning モード以外の経路（latent GA / transform GA / スタイル転送 /
