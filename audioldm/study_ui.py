@@ -24,7 +24,7 @@ import json
 import random
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import gradio as gr
 
@@ -1476,6 +1476,11 @@ def create_study_interface(
     return demo, ctrl
 
 
-def launch_study_interface(mode: str, server_port: int = 8080, share: bool = False, **kwargs):
+def launch_study_interface(mode: str, server_port: int = 8080, share: bool = False,
+                           before_launch: Optional[Callable[[], None]] = None, **kwargs):
+    """画面を作って起動する。before_launch は、作り終えてからポートを開ける前に呼ぶ
+    （scripts/run_self_trial.py が次の試行の画面を前の段階の間に作っておき、合図で開けるため。2026-12-18）。"""
     demo, _ = create_study_interface(mode, **kwargs)
+    if before_launch is not None:
+        before_launch()
     demo.launch(share=share, server_port=server_port, server_name="0.0.0.0", show_api=False)

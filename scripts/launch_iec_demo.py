@@ -13,6 +13,17 @@ import sys
 from audioldm.iec_demo_gradio import launch_demo_interface
 
 
+def wait_for_go() -> None:
+    """--defer_launch：画面を作り終えたら知らせ、標準入力に 1 行（合図）が来るまでポートを開けずに待つ。
+    run_self_trial.py が、前の段階の間に次の試行の画面を作っておくのに使う（2026-12-18）。
+    合図を送る側が先に終わった（標準入力が閉じた）ときは、開けずに終える。"""
+    print("READY：画面を作り終えました。合図を待っています", flush=True)
+    if not sys.stdin.readline():
+        print("合図が来ないまま標準入力が閉じたので、終わります", flush=True)
+        raise SystemExit(0)
+    print("GO：ポートを開けます", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="CLAP-IEC デモ: x_Tガチャ ↔ 意味空間IEC の二段階交互探索",
@@ -51,6 +62,9 @@ def main():
                         help="classifier-free guidance の強さ w。未指定なら各バックエンドの既定\n"
                              "（musicldm: 2.0 = MusicLDM の論文と diffusers の既定 / audioldm: 2.5）。\n"
                              "段階数と違い、w はモデルの既定から動かさない（2026-12-17）")
+    parser.add_argument("--defer_launch", action="store_true",
+                        help="実験用画面（--ui study）で、画面を作り終えてもポートを開けず、標準入力の合図を待つ。\n"
+                             "run_self_trial.py が次の試行を前もって用意するのに使う")
     parser.add_argument("--precision", choices=["fp32", "fp16"], default=None,
                         help="生成の計算精度。未指定なら各バックエンドの既定\n"
                              "（musicldm: fp16 = 2026-12-18 から。本実験の時間を縮めるため / audioldm: fp32）。\n"
@@ -159,6 +173,8 @@ def main():
     ui = args.ui if args.ui != "auto" else ("study" if args.condition else "demo")
     if ui == "study" and args.mode == "single_axis":
         parser.error("実験用画面は two_axis / text_baseline のみ")
+    if args.defer_launch and ui != "study":
+        parser.error("--defer_launch は実験用画面（--ui study）でのみ使えます")
     if ui == "study" and (args.show_directions or args.show_variation):
         parser.error("実験用画面では --show_directions / --show_variation は使えない（--ui demo で使う）")
 
@@ -195,6 +211,7 @@ def main():
                 mode=args.mode,
                 server_port=args.port,
                 share=args.share,
+                before_launch=wait_for_go if args.defer_launch else None,
                 population_size=args.population_size,
                 n_candidates=args.n_candidates,
                 method_label=args.method_label,

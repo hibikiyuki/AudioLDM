@@ -21,6 +21,9 @@
   - 上限（--minutes）を過ぎたら、画面の下に「時間になりました」の帯を出す（打ち切りはしない）。
     ターミナルにも、上限の 1 分前と上限で知らせる（時間は参加者が最初に操作したときから測る）
   - 試行の後に check_session_log.py で保存データを点検する
+  - 次の段階の画面は、いまの段階の間に前もって起動しておく（2026-12-18。--defer_launch）。
+    モデルの読み込みまで済ませてポートを開けずに待たせ、いまの画面を止めたら合図で開ける。
+    切り替えは試行の画面で約 8 秒 → 1 秒、アンケートで約 3 秒 → 1 秒になる。ポートは同じ 1 つのまま
 始める前に、GPU が見えるか・モデル・翻訳・ポート・空き容量を点検する（❌ があれば始めない）。
 --practice を付けると、本番の前に練習（文字で書く方法 → 選ぶ方法）をする。練習のログは
 <参加者ID>_practice/ に分けて保存し、本番の集計に混ぜない。
@@ -76,7 +79,9 @@ CAPTION_POOL = "scripts/outputs/semantic_pool/semantic_pool_captions.json"
 
 COND_NAME = {"P": "提案", "N": "選択非反映", "T": "テキスト手打ち"}
 FINAL_ACTIONS = ("iec_final", "text_baseline_final")
-LINGER_SEC = 2.5   # 決めた・保存した後、画面の「そのままお待ちください」を見せてから止める
+# 決めた・保存した後、画面の「そのままお待ちください」を見せてから止める
+# （2026-12-18 に 2.5 → 1.0 秒。本実験を 45 分に縮めるため。次の画面は前もって用意してあるので、すぐ切り替わる）
+LINGER_SEC = 1.0
 
 # 条件ごとのふりかえりの問い（--notes のときだけ聞く。自己試行用）
 QUESTIONS = {
@@ -232,7 +237,7 @@ def wait_for_port(port: int, proc: subprocess.Popen, timeout: float, cmds: Comma
             s.settimeout(1.0)
             if s.connect_ex(("127.0.0.1", port)) == 0:
                 return True
-        time.sleep(1.0)
+        time.sleep(0.2)
     return False
 
 
@@ -253,11 +258,56 @@ def stop(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
-def start_server(cmd: list[str], log_path: Path, env: dict) -> subprocess.Popen:
+def start_server(cmd: list[str], log_path: Path, env: dict, defer: bool = False) -> subprocess.Popen:
+    """画面を起動する。defer=True なら --defer_launch を付け、合図（Spare.go）までポートを開けさせない。"""
     with open(log_path, "w", encoding="utf-8") as log:
         # start_new_session：ターミナルの Ctrl+C を子に直接届かせない（止めるのはこちらで行う）
-        return subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                start_new_session=True)
+        return subprocess.Popen(cmd + (["--defer_launch"] if defer else []), cwd=ROOT, env=env,
+                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                stdin=subprocess.PIPE if defer else None, text=defer or None)
+
+
+class Spare:
+    """次の段階のために前もって起動し、ポートを開けずに合図を待たせている画面（2026-12-18）。
+
+    試行の画面はモデルの読み込みと画面づくりまで、アンケートは読み込みまで済ませておく
+    （アンケートの画面は合図の後に作るので、直前の試行の結果も読める）。
+    試行の画面は起動の時点でセッションのフォルダを作るので、その前のフォルダの一覧を before に控える。
+    """
+
+    def __init__(self, name: str, cmd: list[str], log_path: Path, env: dict, cond_dir: Path | None = None):
+        self.name, self.log_path, self.cond_dir = name, log_path, cond_dir
+        self.before = sessions(cond_dir) if cond_dir is not None else set()
+        self.proc = start_server(cmd, log_path, env, defer=True)
+        self.sent = False
+
+    def go(self) -> bool:
+        """ポートを開けさせる。前もって起動した画面が落ちていたら False（呼んだ側が起動し直す）。"""
+        if self.proc.poll() is not None:
+            return False
+        try:
+            self.proc.stdin.write("go\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            return False
+        self.sent = True
+        return True
+
+    def discard(self) -> None:
+        """使わずに捨てる（中断したとき・落ちていたとき）。合図を送る前なら参加者は一度も見ていないので、
+        この画面が作った空のセッションのフォルダ（操作の記録がないもの）も消す。"""
+        if self.proc.poll() is None and not self.sent:
+            try:
+                self.proc.stdin.close()      # 合図を待っている画面は、標準入力が閉じると自分で終わる
+                self.proc.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        stop(self.proc)
+        if self.sent or self.cond_dir is None:
+            return
+        for d in sessions(self.cond_dir) - self.before:
+            if not read_log(d):
+                shutil.rmtree(d, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- セッションのログ
@@ -422,19 +472,49 @@ def preflight(args, plan: list[tuple], survey: bool, env: dict) -> bool:
 
 # ---------------------------------------------------------------- 試行・アンケート
 
+def trial_command(cond: str, kw: str, label: str, args, pid: str, min_minutes: float, minutes: float,
+                  show_limit: bool, trial_label: str | None) -> list[str]:
+    return build_command(cond, kw, label, args, pid, min_minutes, minutes if show_limit else 0.0, trial_label)
+
+
+def open_stage(spare: Spare | None, cmd: list[str], log_path: Path, env: dict,
+               cond_dir: Path | None = None) -> tuple[subprocess.Popen, set]:
+    """前もって用意した画面があれば合図で開け、なければ（落ちていたら）その場で起動する。
+    戻り値：(プロセス, 起動前のセッションのフォルダの一覧)"""
+    if spare is not None:
+        if spare.go():
+            print("  前もって用意した画面を開きます（参加者のタブは自動で切り替わります）")
+            return spare.proc, spare.before
+        print(f"  ⚠ 前もって用意した画面が落ちていました（ログ：{spare.log_path}）。起動し直します")
+        spare.discard()
+    print("  画面を起動しています（読み込みに少しかかります。参加者のタブは自動で切り替わります）")
+    before = sessions(cond_dir) if cond_dir is not None else set()
+    return start_server(cmd, log_path, env), before
+
+
+def practice_marks(minutes: float) -> list[tuple[float, str]]:
+    """練習でターミナルに出す知らせ（台本 §3.3）。目安を過ぎたら、手引きで残りの行を指す。
+    その 1 分後に、練習を終えてもらう文の時刻を知らせる。「残り1分です」は練習では読まないので出さない（2026-12-18）。"""
+    return [(minutes * 60, f"{minutes:g}分たちました（練習の目安）。手引きの「操作の流れ」で終わっていない行があれば、"
+                           "その行を指す（台本 §3.3）"),
+            ((minutes + 1) * 60, f"{minutes + 1:g}分たちました（台本 §3.3 の、練習を終えてもらう文）")]
+
+
 def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, minutes: float,
               pid: str, cmds: Commands, min_minutes: float = 0.0, show_limit: bool = True,
-              trial_label: str | None = None) -> dict:
-    """画面を起動し、参加者が「これに決める」を押すまで待って止める。
+              trial_label: str | None = None, spare: Spare | None = None,
+              on_ready=None, practice: bool = False) -> dict:
+    """画面を開き、参加者が「これに決める」を押すまで待って止める。
 
+    spare：前もって起動しておいた、この試行の画面（なければその場で起動する）。
+    on_ready：画面が開いた後に 1 回呼ぶ（次の段階の画面を前もって起動するのに使う）。
+    practice：練習。ターミナルの知らせを練習のもの（practice_marks）にする。
     戻り値：{ok, decided, minutes, session_dir, check_exit}。ok=False は画面が落ちた・立ち上がらなかった。
     """
     cond_dir = Path(args.output_dir) / pid / cond
-    before = sessions(cond_dir)
     cmds.drain()
-    print("  画面を起動しています（モデルの読み込みに少しかかります。参加者のタブは自動で切り替わります）")
-    proc = start_server(build_command(cond, kw, label, args, pid, min_minutes,
-                                      minutes if show_limit else 0.0, trial_label), log_path, env)
+    proc, before = open_stage(spare, trial_command(cond, kw, label, args, pid, min_minutes, minutes,
+                                                   show_limit, trial_label), log_path, env, cond_dir)
     res = {"ok": False, "decided": False, "minutes": None, "session_dir": None, "check_exit": None}
     try:
         if not wait_for_port(args.port, proc, args.startup_timeout, cmds):
@@ -444,11 +524,20 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
         print("  参加者が「これに決める」を押すと、自動でアンケートに進みます。"
               "（打ち切るときは next、中断は quit）")
         sdir, t_first, warned = None, None, 0
+        # セッションのフォルダは画面を作った時点でできている。次の段階を前もって起動する前に、この試行のものを決めておく
+        # （--only などで次も同じ条件のとき、次の画面が作るフォルダと取り違えないため）
+        new = sessions(cond_dir) - before
+        sdir = max(new, key=lambda p: p.stat().st_mtime) if new else None
+        if on_ready is not None:
+            on_ready()
         steps_told = cond not in ("P", "N")
-        marks = [(max(0.0, minutes - 1) * 60, f"残り1分です（{max(0.0, minutes - 1):g}分経過）"),
-                 (minutes * 60, f"時間になりました（{minutes:g}分）。"
-                  + ("画面の下に知らせを出しました。決まらなければ声をかける" if show_limit
-                     else "「残した音」から1つ決めてもらう"))]
+        if practice:
+            marks = practice_marks(minutes)
+        else:
+            marks = [(max(0.0, minutes - 1) * 60, f"残り1分です（{max(0.0, minutes - 1):g}分経過）"),
+                     (minutes * 60, f"時間になりました（{minutes:g}分）。"
+                      + ("画面の下に知らせを出しました。決まらなければ声をかける" if show_limit
+                         else "「残した音」から1つ決めてもらう"))]
         if 0 < min_minutes < minutes:
             marks.append((min_minutes * 60, f"{fmt_minutes(min_minutes)}たちました（時間の上では決められます"
                                              + ("。右で2回進めるまでは決められない）" if cond in ("P", "N") else "）")))
@@ -469,7 +558,7 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
                 el = (datetime.now() - t_first).total_seconds()
                 while warned < len(marks) and el >= marks[warned][0]:
                     print(f"\n⏱  {marks[warned][1]}", flush=True)
-                    if marks[warned][0] == minutes * 60 and not steps_told:
+                    if marks[warned][0] == minutes * 60 and not steps_told and not practice:
                         print(f"   ⚠ まだ右で{MIN_RIGHT_STEPS}回続けて進めていないので、決められません。"
                               "台本 §4.2 の文を読む", flush=True)
                     warned += 1
@@ -483,7 +572,7 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
             if cmds.poll() == "next":
                 print("  ⏭ 実験者が打ち切りました（最終音は決まっていません）")
                 break
-            time.sleep(1.0)
+            time.sleep(0.5)
         t_end = datetime.now()
         if t_first is not None:
             res["minutes"] = round((t_end - t_first).total_seconds() / 60, 2)
@@ -501,19 +590,26 @@ def run_trial(cond: str, kw: str, label: str, args, env: dict, log_path: Path, m
     return res
 
 
-def run_survey(stage: str, title: str, args, env, log_dir: Path, cmds: Commands) -> bool:
-    """アンケートの1段階を同じポートで開き、保存されたら閉じる。戻り値：保存できたか（next で飛ばしたら False）。"""
+def run_survey(stage: str, title: str, args, env, log_dir: Path, cmds: Commands,
+               spare: Spare | None = None, on_ready=None) -> bool:
+    """アンケートの1段階を同じポートで開き、保存されたら閉じる。戻り値：保存できたか（next で飛ばしたら False）。
+
+    spare・on_ready は run_trial と同じ（前もって起動した画面と、開いた後に 1 回呼ぶもの）。
+    """
     saved = Path(args.output_dir) / args.participant_id / "survey" / f"{stage}.json"
     cmds.drain()
     for attempt in range(1, 4):
         t0 = time.time()
         log_path = log_dir / f"survey_{stage}.log"
-        proc = start_server(survey_command(stage, args), log_path, env)
+        proc, _ = open_stage(spare if attempt == 1 else None, survey_command(stage, args), log_path, env)
         try:
             if not wait_for_port(args.port, proc, 120, cmds):
                 print(f"❌ アンケートの画面が立ち上がりませんでした。ログ：{log_path}")
                 continue
             print(f"📝 アンケート「{title}」を出しました。保存されると自動で次へ進みます（飛ばすときは next）")
+            if on_ready is not None:
+                on_ready()
+                on_ready = None
             while True:
                 if saved.exists() and saved.stat().st_mtime >= t0:
                     print("   ✅ 保存を確認しました")
@@ -532,9 +628,9 @@ def run_survey(stage: str, title: str, args, env, log_dir: Path, cmds: Commands)
     return False
 
 
-def show_end(args, env, log_dir: Path, cmds: Commands) -> None:
+def show_end(args, env, log_dir: Path, cmds: Commands, spare: Spare | None = None) -> None:
     """終わりの画面を出しておく（タブが「準備しています」のまま残らないように）。quit / Ctrl+C で閉じる。"""
-    proc = start_server(survey_command("done", args), log_dir / "survey_done.log", env)
+    proc, _ = open_stage(spare, survey_command("done", args), log_dir / "survey_done.log", env)
     try:
         if wait_for_port(args.port, proc, 60, cmds):
             print("🏁 終わりの画面を出しました。インタビューが終わったら quit（または Ctrl+C）で閉じます")
@@ -581,7 +677,8 @@ def main() -> int:
     ap.add_argument("--practice", action="store_true",
                     help="本番の前に練習をする（文字で書く方法 → 選ぶ方法。参加者ID_practice に保存）")
     ap.add_argument("--practice_keyword", default="かっこいい曲", help="練習のお題（本番に出ないもの）")
-    ap.add_argument("--practice_minutes", type=float, default=3.0, help="練習 1 回の目安（知らせるだけ）")
+    # 2026-12-18：3 → 2 分（本人の決定。全体を 45 分に近づける。手引きは前もって Slack で送る）
+    ap.add_argument("--practice_minutes", type=float, default=2.0, help="練習 1 回の目安（知らせるだけ）")
     ap.add_argument("--practice_cond", choices=["P", "N"], default="P",
                     help="選ぶ方法の練習に使う条件（画面は P・N で同じ）")
     ap.add_argument("--resume", action="store_true", help="前回止まったところから続ける（progress.json を読む）")
@@ -657,12 +754,6 @@ def main() -> int:
     print(f"参加者のブラウザで http://localhost:{args.port}/ を1回だけ開いてください（あとは自動で切り替わります）。")
     print("ターミナルで使うのは next（いまの段階を打ち切って次へ）と quit（中断）だけです。Enter は押さなくてよい。\n")
 
-    def step(name: str, fn) -> None:
-        if prog.is_done(name):
-            return
-        fn()
-        prog.mark(name)
-
     def banner(text: str) -> None:
         print("=" * 64 + f"\n{text}\n" + "=" * 64)
 
@@ -675,65 +766,130 @@ def main() -> int:
         print("  OBS で、タブやウィンドウ単位ではなく、画面全体を録画する（台本 §1）")
         print("!" * 64 + "\n", flush=True)
 
+    # 段階の並び（名前は progress.json の done と同じ）。各段階の画面は、1 つ前の段階が開いた後に前もって起動する
+    stages: list[dict] = []
+    spares: dict[str, Spare] = {}
+
+    def add_survey(name: str, stage: str, title: str, after=None) -> None:
+        stages.append(dict(
+            name=name,
+            prepare=lambda: Spare(name, survey_command(stage, args), pdir / f"survey_{stage}.log", env),
+            run=lambda spare, on_ready: run_survey(stage, title, args, env, pdir, cmds, spare=spare,
+                                                   on_ready=on_ready),
+            after=after))
+
+    def add_trial(name: str, cond: str, kw: str, label: str, pid: str, log_path: Path, minutes: float,
+                  min_minutes: float, show_limit: bool, tlabel: str | None, run) -> None:
+        stages.append(dict(
+            name=name,
+            prepare=lambda: Spare(name, trial_command(cond, kw, label, args, pid, min_minutes, minutes,
+                                                      show_limit, tlabel),
+                                  log_path, env, cond_dir=Path(args.output_dir) / pid / cond),
+            run=run, after=None))
+
+    def ask_notes(k: int, cond: str) -> None:
+        rec = next((x for x in records if x["trial"] == k), None)
+        if rec is None or rec.get("notes"):
+            return
+        print("\n実験者のふりかえり（空欄のまま Enter でも可）")
+        rec["notes"] = {key: cmds.line(f"  {q}: ").strip() for key, q in QUESTIONS["common"] + QUESTIONS[cond]}
+        prog.save()
+        write_summary(summary, args, records)
+
+    if survey and full:
+        add_survey("pre", "pre", "事前アンケート")
+
+    if args.practice:
+        ppid = f"{args.participant_id}_practice"
+        (Path(args.output_dir) / ppid).mkdir(parents=True, exist_ok=True)
+        for cond, what in (("T", "文字で書く方法"), (args.practice_cond, "選ぶ方法")):
+            log_path = pdir / f"server_practice_{cond}.log"
+
+            def practice(spare, on_ready, cond=cond, what=what, log_path=log_path):
+                banner(f"練習：{what}（{cond}）　お題「{args.practice_keyword}」")
+                r = run_trial(cond, args.practice_keyword, "練習", args, env, log_path, args.practice_minutes,
+                              ppid, cmds, min_minutes=0.0, show_limit=False, spare=spare, on_ready=on_ready,
+                              practice=True)
+                if not r["ok"]:
+                    raise RuntimeError("練習の画面が止まりました")
+            add_trial(f"practice_{cond}", cond, args.practice_keyword, "練習", ppid, log_path,
+                      args.practice_minutes, 0.0, False, None, practice)
+
+    for idx, (k, b, kw, label, cond) in enumerate(plan):
+        log_path = pdir / f"server_trial{k}_{cond}.log"
+
+        def trial(spare, on_ready, k=k, b=b, kw=kw, label=label, cond=cond, idx=idx, log_path=log_path):
+            if idx == 0:
+                remind_recording("試行1の前")
+            banner(f"試行{k}：{label}（{cond}：{COND_NAME[cond]}）　お題「{kw}」　[{idx + 1}/{len(plan)}]")
+            r = run_trial(cond, kw, label, args, env, log_path, args.minutes, args.participant_id, cmds,
+                          min_minutes=args.min_minutes, trial_label=trial_label(k, args),
+                          spare=spare, on_ready=on_ready)
+            if not r["ok"]:
+                raise RuntimeError(f"試行{k}の画面が止まりました")
+            records[:] = [x for x in records if x["trial"] != k]   # やり直した試行は新しいほうを残す
+            records.append(dict(trial=k, block=b, cond=cond, keyword=kw, label=label,
+                                minutes=r["minutes"], decided=r["decided"], session_dir=r["session_dir"],
+                                check_exit=r["check_exit"], survey_saved=None, notes={}))
+            records.sort(key=lambda x: x["trial"])
+            prog.save()
+            write_summary(summary, args, records)
+        add_trial(f"trial{k}", cond, kw, label, args.participant_id, log_path, args.minutes,
+                  args.min_minutes, True, trial_label(k, args), trial)
+        notes = (lambda k=k, cond=cond: ask_notes(k, cond)) if args.notes else None
+        if survey:
+            def survey_after(k=k, notes=notes):
+                if notes:
+                    notes()
+            add_survey(f"survey_trial{k}", f"trial{k}", f"試行{k}の後", after=survey_after)
+        elif notes:
+            stages[-1]["after"] = notes
+
+        last_of_block = idx + 1 == len(plan) or plan[idx + 1][1] != b
+        if survey and full and last_of_block:
+            add_survey(f"block{b}", f"block{b}", f"「{kw}」の3つの音の聴き比べ")
+
+    if survey and full:
+        add_survey("overall", "overall", "全体")
+    stages.append(dict(name="done", prepare=lambda: Spare("done", survey_command("done", args),
+                                                          pdir / "survey_done.log", env),
+                       run=None, after=None))
+
+    def prepare_after(i: int) -> None:
+        """i 番目の段階が開いた後に、次にまだ終わっていない段階の画面を前もって起動する。"""
+        for s in stages[i + 1:]:
+            if s["name"] != "done" and prog.is_done(s["name"]):
+                continue
+            if s["name"] not in spares:
+                spares[s["name"]] = s["prepare"]()
+            return
+
+    def discard_spares() -> None:
+        for sp in spares.values():
+            sp.discard()
+        spares.clear()
+
     try:
         remind_recording("始める前")
-        if survey and full:
-            step("pre", lambda: run_survey("pre", "事前アンケート", args, env, pdir, cmds))
-
-        if args.practice:
-            ppid = f"{args.participant_id}_practice"
-            (Path(args.output_dir) / ppid).mkdir(parents=True, exist_ok=True)
-            for cond, what in (("T", "文字で書く方法"), (args.practice_cond, "選ぶ方法")):
-                def practice(cond=cond, what=what):
-                    banner(f"練習：{what}（{cond}）　お題「{args.practice_keyword}」")
-                    r = run_trial(cond, args.practice_keyword, "練習", args, env,
-                                  pdir / f"server_practice_{cond}.log", args.practice_minutes, ppid, cmds,
-                                  min_minutes=0.0, show_limit=False)
-                    if not r["ok"]:
-                        raise RuntimeError("練習の画面が止まりました")
-                step(f"practice_{cond}", practice)
-
-        for idx, (k, b, kw, label, cond) in enumerate(plan):
-            def trial(k=k, b=b, kw=kw, label=label, cond=cond, idx=idx):
-                if idx == 0:
-                    remind_recording("試行1の前")
-                banner(f"試行{k}：{label}（{cond}：{COND_NAME[cond]}）　お題「{kw}」　[{idx + 1}/{len(plan)}]")
-                r = run_trial(cond, kw, label, args, env, pdir / f"server_trial{k}_{cond}.log", args.minutes,
-                              args.participant_id, cmds, min_minutes=args.min_minutes,
-                              trial_label=trial_label(k, args))
-                if not r["ok"]:
-                    raise RuntimeError(f"試行{k}の画面が止まりました")
-                records[:] = [x for x in records if x["trial"] != k]   # やり直した試行は新しいほうを残す
-                records.append(dict(trial=k, block=b, cond=cond, keyword=kw, label=label,
-                                    minutes=r["minutes"], decided=r["decided"], session_dir=r["session_dir"],
-                                    check_exit=r["check_exit"], survey_saved=None, notes={}))
-                records.sort(key=lambda x: x["trial"])
-                prog.save()
-                write_summary(summary, args, records)
-            step(f"trial{k}", trial)
-
-            rec = next(x for x in records if x["trial"] == k)
-            if survey:
-                def after(k=k, rec=rec):
-                    rec["survey_saved"] = run_survey(f"trial{k}", f"試行{k}の後", args, env, pdir, cmds)
+        for i, s in enumerate(stages):
+            if s["name"] == "done":
+                break
+            if prog.is_done(s["name"]):
+                continue
+            result = s["run"](spares.pop(s["name"], None), lambda i=i: prepare_after(i))
+            if s["name"].startswith("survey_trial"):
+                k = int(s["name"][len("survey_trial"):])
+                rec = next((x for x in records if x["trial"] == k), None)
+                if rec is not None:
+                    rec["survey_saved"] = result
                     write_summary(summary, args, records)
-                step(f"survey_trial{k}", after)
-            if args.notes and not rec.get("notes"):
-                print("\n実験者のふりかえり（空欄のまま Enter でも可）")
-                rec["notes"] = {key: cmds.line(f"  {q}: ").strip()
-                                for key, q in QUESTIONS["common"] + QUESTIONS[cond]}
-                prog.save()
-                write_summary(summary, args, records)
-
-            last_of_block = idx + 1 == len(plan) or plan[idx + 1][1] != b
-            if survey and full and last_of_block:
-                step(f"block{b}", lambda b=b, kw=kw: run_survey(
-                    f"block{b}", f"「{kw}」の3つの音の聴き比べ", args, env, pdir, cmds))
-            print()
-
-        if survey and full:
-            step("overall", lambda: run_survey("overall", "全体", args, env, pdir, cmds))
+            prog.mark(s["name"])
+            if s["after"] is not None:
+                s["after"]()
+            if s["name"].startswith(("survey_trial", "block")) or (not survey and s["name"].startswith("trial")):
+                print()
     except (Quit, KeyboardInterrupt, RuntimeError) as e:
+        discard_spares()
         prog.save()
         why = "中断しました" if not isinstance(e, RuntimeError) else f"❌ {e}"
         print(f"\n{why}。続きから始めるには、同じ指定に --resume を足して実行してください：")
@@ -745,7 +901,8 @@ def main() -> int:
     print(f"記録：{summary}")
     if survey:
         print(f"アンケート：{pdir / 'survey'}")
-    show_end(args, env, pdir, cmds)
+    show_end(args, env, pdir, cmds, spare=spares.pop("done", None))
+    discard_spares()
     return 0
 
 

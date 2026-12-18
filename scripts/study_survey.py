@@ -92,7 +92,8 @@ LIKERT_MID = "どちらでもない"
 # （Q6・Q7 を足した）、2 ページ目で最初の音と最終音を名前を付けて伏せずに並べ、最初の音の近さ R_first と好み
 # R_first_pref を問う（A・B の R2・R3 はなくなる）。最終音＝最初の音なら 2 ページ目は出さない。全体の S3 を
 # S3a（選ぶ方法 2 つに違いを感じたか、選択肢）と S3b（自由記述）に分ける。既定のお題を「楽しい曲」「悲しい曲」にする
-SURVEY_VERSION = "survey_v9"
+# 2026-12-18（survey_v10）：全体の S3b（自由記述）を削る（インタビュー G と重なる。全体を 45 分に近づけるため）
+SURVEY_VERSION = "survey_v10"
 
 
 def likert_choices(low: str, high: str) -> list[tuple[str, str]]:
@@ -623,7 +624,17 @@ def main() -> int:
     ap.add_argument("--stage", help="この段階だけを出す（pre, trial1.., block1.., overall, done）")
     ap.add_argument("--items", type=Path, default=Path(__file__).resolve().parent / "survey_items.yaml")
     ap.add_argument("--port", type=int, default=8081)
+    ap.add_argument("--defer_launch", action="store_true",
+                    help="読み込みだけ済ませ、標準入力に 1 行（合図）が来てから画面を作って開く。"
+                         "run_self_trial.py が前の段階の間に用意しておくのに使う（2026-12-18）。"
+                         "画面は合図の後に作るので、直前の試行の結果も読める")
     a = ap.parse_args()
+    if a.defer_launch:
+        print("READY：読み込みを終えました。合図を待っています", flush=True)
+        if not sys.stdin.readline():
+            print("合図が来ないまま標準入力が閉じたので、終わります", flush=True)
+            return 0
+        print("GO：画面を作って開けます", flush=True)
     order = a.order.upper()
     if sorted(order) != ["N", "P", "T"]:
         ap.error("--order は P・N・T の並べ替えにしてください")

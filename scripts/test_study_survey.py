@@ -165,7 +165,7 @@ ok(ans == {"S1": {"方法1": "2位", "方法2": "1位", "方法3": "3位"}} and 
    "保存の形は v2 と同じ {項目: n位}（1位に方法2 → 方法2 が 1位）")
 ok(secr.collect(["方法2", "方法2", "方法3"])[1], "同じものを2つの順位に選ぶと通さない")
 ok(secr.collect(["方法2", None, "方法3"])[1], "未入力の順位があると通さない")
-ok(ss.SURVEY_VERSION == "survey_v9", "版を上げた")
+ok(ss.SURVEY_VERSION == "survey_v10", "版を上げた")
 ok("録画" in items["pre"].get("recording_note", "")
    and not any(items[k].get("recording_note") for k in items if k != "pre"),
    "録画の確認の枠は事前アンケートだけに出す（survey_v5）")
@@ -183,12 +183,12 @@ ok(abs(_lv.a_weight_db(_vc, _sr) - _lv.PRESENT_A_CAP_DB) < 0.05 and _lv.rms_db(_
    and 20 * np.log10(np.abs(_vc).max()) < -1.0,
    "音量合わせの音は、本番の上限（A 特性 −16）ちょうどで、RMS も上限の内、割れていない")
 
-print("[5c] 全体の S3a・S3b（survey_v9）")
+print("[5c] 全体の S3a（survey_v9。S3b は survey_v10 で削った）")
 ov = {it["id"]: it for it in items["overall"]["items"]}
-ok(list(ov) == ["S1", "S2", "S3a", "S3b"], "全体は S1・S2・S3a・S3b の順（S3 を分けた）")
+ok(list(ov) == ["S1", "S2", "S3a"], "全体は S1・S2・S3a の順（S3b の自由記述はない）")
 ok(ov["S3a"]["type"] == "choice" and ov["S3a"]["options"] == ["感じた", "感じなかった", "わからない"]
    and ov["S3a"].get("required", True), "S3a は選択肢 3 つ・必須")
-ok(ov["S3b"]["type"] == "text" and not ov["S3b"].get("required", True), "S3b は自由記述・任意")
+ok(not any(it["type"] == "text" for it in items["overall"]["items"]), "全体に自由記述はない（survey_v10）")
 ok("反映" not in json.dumps(items["overall"], ensure_ascii=False), "全体の文に「反映」を使わない")
 ok(ss.select_positions("NTP") == (1, 3) and ss.select_positions("TPN") == (2, 3)
    and ss.select_positions("PNT") == (1, 2), "選ぶ方法の番号は P・N の位置（小さい順）")
