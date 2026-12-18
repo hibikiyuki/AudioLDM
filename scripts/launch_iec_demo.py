@@ -51,6 +51,10 @@ def main():
                         help="classifier-free guidance の強さ w。未指定なら各バックエンドの既定\n"
                              "（musicldm: 2.0 = MusicLDM の論文と diffusers の既定 / audioldm: 2.5）。\n"
                              "段階数と違い、w はモデルの既定から動かさない（2026-12-17）")
+    parser.add_argument("--precision", choices=["fp32", "fp16"], default=None,
+                        help="生成の計算精度。未指定なら各バックエンドの既定\n"
+                             "（musicldm: fp16 = 2026-12-18 から。本実験の時間を縮めるため / audioldm: fp32）。\n"
+                             "文章の符号化はいつも fp32。fp16 で困ったときは --precision fp32 で戻せる")
     parser.add_argument("--present_seconds", type=float, default=None,
                         help="被験者に提示する音声長(秒)。未指定なら生成した全長を提示。\n"
                              "**生成長は訓練長に固定したまま、聴かせる長さだけ短くする。**\n"
@@ -205,6 +209,7 @@ def main():
                 ddim_steps=args.ddim_steps,
                 guidance_scale=args.guidance_scale,
                 present_seconds=args.present_seconds,
+                precision=args.precision,
                 cond_crossover=args.cond_crossover,
                 extrap_alpha_range=extrap_alpha_range,
                 anchor_floor=anchor_floor,

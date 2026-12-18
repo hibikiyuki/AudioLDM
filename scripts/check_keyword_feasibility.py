@@ -157,7 +157,7 @@ def load_captions(backend):
     rows = [r for r in csv.DictReader(open(MUSICCAPS_CSV, encoding="utf-8"))
             if not any(b in r["caption"].lower() for b in CAPTION_BLOCK)]
     caps = [r["caption"].strip() for r in rows]
-    tok, enc = backend.pipe.tokenizer, backend.pipe.text_encoder
+    tok, enc = backend.pipe.tokenizer, backend.clap   # 文章の符号化はいつも fp32（backends.DEFAULT_PRECISION）
     embs = []
     with torch.no_grad():
         for i in range(0, len(caps), 64):

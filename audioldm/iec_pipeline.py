@@ -58,6 +58,7 @@ class AudioLDM_IEC:
         pool_embeddings_path: Optional[str] = None,
         backend: str = "audioldm",
         present_seconds: Optional[float] = None,
+        precision: Optional[str] = None,   # None なら各バックエンドの既定（backends.DEFAULT_PRECISION）
     ):
         """
         Args:
@@ -68,6 +69,7 @@ class AudioLDM_IEC:
             duration: 生成する音声の長さ (秒)
             guidance_scale: ガイダンススケール
             ddim_steps: DDIMサンプリングのステップ数
+            precision: 生成の計算精度（"fp32" / "fp16"）。文章の符号化はいつも fp32
             n_candidate_gen_per_text: テキストごとの候補生成数
             ga_mode: "latent" (潜在ノイズGA) または "transform" (変換行列GA)
         """
@@ -131,10 +133,11 @@ class AudioLDM_IEC:
         self.backend = build_backend(
             backend=self.backend_name, model_name=model_name, device=device,
             duration=duration, guidance_scale=guidance_scale,
-            ddim_steps=ddim_steps, ckpt_path=ckpt_path,
+            ddim_steps=ddim_steps, ckpt_path=ckpt_path, precision=precision,
         )
         self.duration = self.backend.duration
         self.guidance_scale = self.backend.guidance_scale   # None を渡したときは既定の値に決まっている
+        self.precision = self.backend.precision
 
         # AudioLDM バックエンドのときだけ latent_diffusion を公開する。
         # conditioning モード以外の経路（latent GA / transform GA / スタイル転送 /

@@ -107,16 +107,17 @@ N_BOOT = 10000
 
 
 # ---------------------------------------------------------------- 列を作る
-def _build_pipe():
+def _build_pipe(precision=None):
     from audioldm.iec_pipeline import AudioLDM_IEC
     from audioldm.prompt_pool import load_pool_json
 
     pool = load_pool_json(str(ROOT / CAPTION_POOL))
     # launch_iec_demo.py が本番で渡すのと同じ値（model_name は MusicLDM では使われない）
+    # precision は 2026-12-18 に足した（None は backends の既定＝fp16。この確かめの当時は fp32）
     pipe = AudioLDM_IEC(model_name="audioldm-m-full", population_size=6, duration=None, ga_mode="latent",
                         injection_band=BANDS["下端なし"], prompt_pool=pool,
                         pool_embeddings_path=str(ROOT / CAPTION_POOL), backend="musicldm",
-                        ddim_steps=50, guidance_scale=2.5, present_seconds=PRESENT_S)
+                        ddim_steps=50, guidance_scale=2.5, present_seconds=PRESENT_S, precision=precision)
     pipe.ga_mode = "conditioning"      # create_study_interface と同じ
     pipe.shuffle_initial = True        # 本番の画面と同じ（study_ui.py。最初の 6 個を並べ替える）
     return pipe, pool

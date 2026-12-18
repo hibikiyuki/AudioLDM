@@ -41,7 +41,25 @@ print("files exist:", all(os.path.exists(p) for p in c.left_paths + c.right_path
 print("history:", c.history_choices())
 sd = c.itf.session_dir
 meta = json.load(open(os.path.join(sd, "session_meta.json")))
-print("meta:", {k: meta.get(k) for k in ("ui", "n_candidates_left", "condition", "selection_feedback")})
+print("meta:", {k: meta.get(k) for k in ("ui", "n_candidates_left", "condition", "selection_feedback",
+                                          "precision", "guidance_scale", "ddim_steps")})
+
+
+def _wav_check(d):
+    """保存した音がすべて有限で、無音でないか（fp16 で値があふれると NaN や無音になる。2026-12-18）。"""
+    import glob
+    import numpy as np
+    import soundfile as sf
+    fs = sorted(glob.glob(os.path.join(d, "**", "*.wav"), recursive=True))
+    bad = []
+    for f in fs:
+        a, _ = sf.read(f, dtype="float32")
+        if not np.isfinite(a).all() or float(np.sqrt(np.mean(a ** 2))) < 1e-4:
+            bad.append(os.path.relpath(f, d))
+    return f"{len(fs)} 本中、NaN・無音 {len(bad)} 本" + (f" {bad[:5]}" if bad else "")
+
+
+print("wav:", _wav_check(sd))
 os.system(f"python scripts/check_session_log.py {sd} | tail -25")
 
 demo, t = create_study_interface("text_baseline", population_size=6, method_label="方法B",
@@ -51,3 +69,4 @@ print("[T]", t.star(1), t.star(1), t.star(4))
 print("[T] first:", t.text_first_pick and t.text_first_pick.get("label"))
 print("[T]", t.decide(t.history_choices()[0], text_mode=True))
 print("T files exist:", all(os.path.exists(p) for p in t.text_paths))
+print("T wav:", _wav_check(t.itf.session_dir))

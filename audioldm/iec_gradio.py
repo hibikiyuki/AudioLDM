@@ -49,6 +49,7 @@ class IECInterface:
         ddim_steps: int = 50,
         guidance_scale: Optional[float] = None,   # None ならバックエンドの既定（backends.DEFAULT_GUIDANCE）
         present_seconds: Optional[float] = None,
+        precision: Optional[str] = None,          # None ならバックエンドの既定（backends.DEFAULT_PRECISION）
         cond_crossover: str = "extrapolate",
         extrap_alpha_range: Tuple[float, float] = (1.1, 1.5),
         anchor_floor: Optional[float] = 0.45,
@@ -98,6 +99,7 @@ class IECInterface:
             ddim_steps=ddim_steps,
             guidance_scale=guidance_scale,
             present_seconds=present_seconds,
+            precision=precision,
         )
 
         # ユーザスタディ用のセッションメタ情報
@@ -122,6 +124,8 @@ class IECInterface:
             "population_size": population_size,
             "guidance_scale": getattr(self.iec_system, "guidance_scale", None),
             "ddim_steps": getattr(self.iec_system, "ddim_steps", None),
+            # 生成の計算精度（2026-12-18〜、MusicLDM は fp16。文章の符号化はいつも fp32。backends.DEFAULT_PRECISION）
+            "precision": getattr(self.iec_system, "precision", None),
             # 生成長（duration）とは別に、実際に被験者へ提示した長さを記録する
             "present_seconds": present_seconds,
             # 提示する音の大きさの上限（RMS dBFS・A 特性 dB。これより大きい提示用の音は下げた。2026-11-27〜、

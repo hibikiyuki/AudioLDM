@@ -64,7 +64,7 @@ def _clap_cos(pipe, audio16k: np.ndarray, c) -> float:
     a = librosa.resample(np.asarray(audio16k, dtype=np.float32), orig_sr=16000, target_sr=sr_t)
     feat = p.feature_extractor([a], return_tensors="pt", sampling_rate=sr_t).input_features
     with torch.no_grad():
-        emb = p.text_encoder.get_audio_features(input_features=feat.to(pipe.device))
+        emb = pipe.backend.clap.get_audio_features(input_features=feat.to(pipe.device))   # CLAP はいつも fp32
     return float(F.cosine_similarity(emb.flatten().float(), c.flatten().float().to(emb.device), dim=0))
 
 

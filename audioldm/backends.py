@@ -69,6 +69,23 @@ DEFAULT_GUIDANCE = {
     "musicldm": 2.0,
 }
 
+# 各バックエンドの既定の計算精度（生成の部分。文章の符号化はどちらも fp32）。
+#   musicldm fp16（2026-12-18 実験者の判断。本実験の時間を縮めるため）：
+#     UNet・VAE・ボコーダを fp16 で読み込む（diffusers の MusicLDMPipeline の使用例と同じ
+#     torch_dtype=torch.float16）。MusicLDM の公式実装は fp32。
+#     scripts/listen_precision_compare.py で、同じ (c, x_T) の音を DDIM 200 段階・fp32 と比べた。
+#     メルスペクトログラムの差（dB の差の絶対値の平均、12 個の中央値）は fp32・50 段階が 0.46 dB、
+#     fp16・50 段階が 0.47 dB（別の音どうしは 15.6 dB）。6 個の生成は 5.1 秒 → 1.9 秒（RTX A6000）。
+#   audioldm fp32：fp16 には対応しない（公開実装のまま）
+# 文章の符号化（encode_text）を fp32 のままにするのは、説明文プールの埋め込み（fp32 で作った）や
+# 注入帯の cos と同じ尺度で c を作るため。c は進化の計算でも fp32 のまま持ち、生成に渡すときだけ
+# fp16 にする（上の確かめも、この形で行った）。
+DEFAULT_PRECISION = {
+    "audioldm": "fp32",
+    "musicldm": "fp16",
+}
+PRECISIONS = ("fp32", "fp16")
+
 
 class GenerationBackend:
     """生成バックエンドの共通インタフェース。"""
@@ -112,9 +129,12 @@ class AudioLDMBackend(GenerationBackend):
 
     def __init__(self, model_name: str, device: str, duration: float,
                  guidance_scale: float, ddim_steps: int,
-                 ckpt_path: Optional[str] = None):
+                 ckpt_path: Optional[str] = None, precision: str = "fp32"):
         from audioldm.pipeline import build_model, duration_to_latent_t_size
 
+        if precision != "fp32":
+            raise ValueError(f"AudioLDM バックエンドは fp32 だけに対応する（指定：{precision}）")
+        self.precision = precision
         self.model_name = model_name
         self.device = device
         self.guidance_scale = guidance_scale
@@ -182,21 +202,34 @@ class MusicLDMBackend(GenerationBackend):
 
     def __init__(self, model_name: str, device: str, duration: float,
                  guidance_scale: float, ddim_steps: int,
-                 ckpt_path: Optional[str] = None):
+                 ckpt_path: Optional[str] = None, precision: str = "fp16"):
         from diffusers import MusicLDMPipeline
 
         if model_name in (None, "", "musicldm") or "audioldm" in model_name:
             model_name = self.DEFAULT_MODEL
+        if precision not in PRECISIONS:
+            raise ValueError(f"未知の計算精度: {precision}（{' / '.join(PRECISIONS)}）")
         self.model_name = model_name
         self.device = device
         self.guidance_scale = guidance_scale
         self.ddim_steps = ddim_steps
+        self.precision = precision
+        dtype = torch.float16 if precision == "fp16" else torch.float32
 
-        print(f"MusicLDM モデルをロード中: {model_name}")
-        self.pipe = MusicLDMPipeline.from_pretrained(
-            model_name, torch_dtype=torch.float32)
+        print(f"MusicLDM モデルをロード中: {model_name}（生成 {precision}・文章の符号化 fp32）")
+        self.pipe = MusicLDMPipeline.from_pretrained(model_name, torch_dtype=dtype)
         self.pipe = self.pipe.to(device)
         self.pipe.set_progress_bar_config(disable=True)
+        # 文章の符号化と CLAP の音の埋め込みに使う CLAP（いつも fp32）。
+        # パイプラインの中の text_encoder は fp32 にできない：diffusers は渡した prompt_embeds を
+        # text_encoder の型に合わせ、潜在もその型で作るので、fp16 の UNet と型が合わなくなる。
+        if precision == "fp32":
+            self.clap = self.pipe.text_encoder
+        else:
+            from transformers import ClapModel
+            self.clap = ClapModel.from_pretrained(
+                model_name, subfolder="text_encoder", torch_dtype=torch.float32).to(device).eval()
+        self._gen_dtype = dtype
 
         vc = self.pipe.vocoder.config
         self.sampling_rate = vc.sampling_rate
@@ -235,7 +268,7 @@ class MusicLDMBackend(GenerationBackend):
             [prompt], padding=True, truncation=True, return_tensors="pt"
         ).to(self.device)
         with torch.no_grad():
-            emb = self.pipe.text_encoder.get_text_features(**tok)   # (1, 512) 正規化済み
+            emb = self.clap.get_text_features(**tok)                 # (1, 512) 正規化済み・fp32
         return emb.unsqueeze(1).clone()                              # (1, 1, 512)
 
     def generate(self, c_batch, x_T_batch, inpaint_x0=None, mask=None):
@@ -245,37 +278,42 @@ class MusicLDMBackend(GenerationBackend):
                 "バリエーションガチャは AudioLDM バックエンドでのみ使えます。"
             )
         n = c_batch.shape[0]
-        # IEC 側は (N,1,512) で持つが、パイプラインは (N,512) を要求する
-        prompt_embeds = c_batch.reshape(n, -1).to(self.device)
+        # IEC 側は (N,1,512)・fp32 で持つが、パイプラインは (N,512) を要求する。
+        # 型は生成の精度に、ここでだけ合わせる（c と x_T は進化の計算でも記録でも fp32 のまま）
+        prompt_embeds = c_batch.reshape(n, -1).to(self.device, dtype=self._gen_dtype)
         with torch.no_grad():
             out = self.pipe(
                 prompt_embeds=prompt_embeds,
-                latents=x_T_batch.to(self.device),
+                latents=x_T_batch.to(self.device, dtype=self._gen_dtype),
                 num_inference_steps=self.ddim_steps,
                 guidance_scale=self.guidance_scale,
                 audio_length_in_s=self.duration,
             )
-        audios = out.audios                      # (N, samples)
+        audios = np.asarray(out.audios, dtype=np.float32)   # (N, samples)
         return [audios[i:i + 1] for i in range(n)], None
 
 
 def build_backend(backend: str, model_name: str, device: str,
                   duration: Optional[float], guidance_scale: Optional[float],
-                  ddim_steps: int, ckpt_path: Optional[str] = None
+                  ddim_steps: int, ckpt_path: Optional[str] = None,
+                  precision: Optional[str] = None,
                   ) -> GenerationBackend:
     """バックエンド名から生成バックエンドを作る。
 
     duration が None の場合は、そのバックエンドの**訓練長**を既定にする。
     guidance_scale が None の場合は、そのバックエンドの**既定の w**（DEFAULT_GUIDANCE）にする。
+    precision が None の場合は、そのバックエンドの**既定の計算精度**（DEFAULT_PRECISION）にする。
     """
     backend = (backend or "audioldm").lower()
+    cls = {"audioldm": AudioLDMBackend, "musicldm": MusicLDMBackend}.get(backend)
+    if cls is None:
+        raise ValueError(f"未知のバックエンド: {backend}（audioldm / musicldm）")
     if duration is None:
         duration = TRAINING_DURATION[backend]
     if guidance_scale is None:
         guidance_scale = DEFAULT_GUIDANCE[backend]
-    cls = {"audioldm": AudioLDMBackend, "musicldm": MusicLDMBackend}.get(backend)
-    if cls is None:
-        raise ValueError(f"未知のバックエンド: {backend}（audioldm / musicldm）")
+    if precision is None:
+        precision = DEFAULT_PRECISION[backend]
     return cls(model_name=model_name, device=device, duration=duration,
                guidance_scale=guidance_scale, ddim_steps=ddim_steps,
-               ckpt_path=ckpt_path)
+               ckpt_path=ckpt_path, precision=precision)
